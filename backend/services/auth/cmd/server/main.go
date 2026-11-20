@@ -80,6 +80,16 @@ func main() {
 	revoker, closeRevoker := newRevoker(ctx, cfg, log)
 	defer closeRevoker()
 
+	// Notifier: use SMTP when configured, otherwise log the link at INFO for
+	// local development. PUBLIC_WEB_BASE_URL is the frontend origin so links
+	// land on the right page.
+	smtpCfg := auth.SMTPConfigFromEnv()
+	webBase := strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_WEB_BASE_URL")), "/")
+	if webBase == "" {
+		webBase = "http://localhost:3000"
+	}
+	notifier := auth.NewAuthNotifier(smtpCfg, webBase, log)
+
 	svc := auth.NewService(auth.Deps{
 		Users:            auth.NewUserStore(db),
 		Sessions:         auth.NewSessionStore(db),
@@ -98,6 +108,7 @@ func main() {
 		JWT:              auth.NewJWTIssuer(cfg.Auth),
 		Outbox:           outbox,
 		Revoker:          revoker,
+		Notifier:         notifier,
 		Auth:             cfg.Auth,
 		Logger:           log,
 	})

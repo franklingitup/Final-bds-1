@@ -238,6 +238,16 @@ func (f *fakeAPITokenStore) Revoke(_ context.Context, id string) (*APIToken, err
 	return t, nil
 }
 
+func (f *fakeAPITokenStore) CountActiveByServiceAccount(_ context.Context, serviceAccountID string) (int, error) {
+	count := 0
+	for _, t := range f.tokens {
+		if t.ServiceAccountID == serviceAccountID && t.RevokedAt == nil {
+			count++
+		}
+	}
+	return count, nil
+}
+
 // fakeServiceAccountStore implements ServiceAccountStore for testing.
 type fakeServiceAccountStore struct {
 	accounts map[string]*ServiceAccount

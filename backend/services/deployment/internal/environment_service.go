@@ -152,12 +152,21 @@ func (s *Service) UpdateEnvironment(ctx context.Context, orgID, userID, envID st
 }
 
 // DeleteEnvironment removes an environment.
+// Returns a 409 Conflict when at least one pending promotion references this
+// environment so that in-flight approvals are not silently broken.
 // SECURITY: Requires ActionDeploy on the owning application.
 func (s *Service) DeleteEnvironment(ctx context.Context, orgID, userID, envID string) error {
 	if _, err := s.authorizeEnvironment(ctx, orgID, userID, envID, authz.ActionDeploy); err != nil {
 		return err
 	}
 	return s.tenant.WithTenant(ctx, orgID, func(ctx context.Context) error {
+		hasPending, err := s.promos.HasPendingForEnvironment(ctx, envID)
+		if err != nil {
+			return err
+		}
+		if hasPending {
+			return apperrors.Conflict("environment has pending promotions; resolve them before deleting")
+		}
 		return s.envs.Delete(ctx, envID)
 	})
 }

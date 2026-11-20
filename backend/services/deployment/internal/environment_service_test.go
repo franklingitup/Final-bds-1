@@ -144,6 +144,19 @@ func (f *fakePromotionStore) Update(ctx context.Context, p *PromotionRequest) er
 	return nil
 }
 
+// HasPendingForEnvironment reports whether any pending promotion references envID.
+func (f *fakePromotionStore) HasPendingForEnvironment(ctx context.Context, envID string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.promos {
+		if p.Status == PromotionStatusPending &&
+			(p.FromEnvironmentID == envID || p.ToEnvironmentID == envID) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // UpdateIfPending atomically transitions the promotion from 'pending' to the new
 // status. Returns (true, nil) on success, (false, nil) on CAS miss (status was
 // already changed by a concurrent writer). The mutex makes this operation atomic

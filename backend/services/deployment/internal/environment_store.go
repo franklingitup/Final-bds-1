@@ -104,6 +104,9 @@ type PromotionStore interface {
 	// has already transitioned the promotion away from pending (CAS miss).
 	// Callers must treat a CAS miss as a conflict error and abort their transaction.
 	UpdateIfPending(ctx context.Context, p *PromotionRequest) (bool, error)
+	// HasPendingForEnvironment reports whether any pending promotion references
+	// the given environment (as source or destination). Used to guard Delete.
+	HasPendingForEnvironment(ctx context.Context, envID string) (bool, error)
 }
 
 type promotionRepo struct{ db *database.DB }
@@ -165,6 +168,24 @@ WHERE id = $6`
 		return apperrors.NotFound("promotion request not found")
 	}
 	return nil
+}
+
+// HasPendingForEnvironment returns true when at least one promotion_request in
+// 'pending' status references envID as either the source or destination
+// environment. The org_id guard is enforced by RLS on the connection.
+func (r *promotionRepo) HasPendingForEnvironment(ctx context.Context, envID string) (bool, error) {
+	const sql = `
+SELECT EXISTS (
+    SELECT 1 FROM promotion_requests
+    WHERE status = 'pending'
+      AND (from_environment_id = $1 OR to_environment_id = $1)
+)`
+	var exists bool
+	err := r.db.Conn(ctx).QueryRow(ctx, sql, envID).Scan(&exists)
+	if err != nil {
+		return false, database.MapError(err)
+	}
+	return exists, nil
 }
 
 // UpdateIfPending atomically transitions a promotion only when its current

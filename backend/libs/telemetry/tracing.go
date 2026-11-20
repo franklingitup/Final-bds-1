@@ -11,6 +11,10 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -59,6 +63,10 @@ func Init(ctx context.Context, cfg config.Config) (ShutdownFunc, error) {
 			return noopShutdown, err
 		}
 		opts = append(opts, sdktrace.WithBatcher(exp))
+		// Install a rate-limited error handler so that "connection refused"
+		// errors from the exporter are logged at most once per minute rather
+		// than once per export batch, keeping logs clean when no collector runs.
+		otel.SetErrorHandler(newThrottledErrorHandler(time.Minute))
 	}
 
 	tp := sdktrace.NewTracerProvider(opts...)
@@ -89,3 +97,47 @@ func newExporter(ctx context.Context, cfg config.OTELConfig) (sdktrace.SpanExpor
 func Tracer(name string) trace.Tracer { return otel.Tracer(name) }
 
 func noopShutdown(context.Context) error { return nil }
+
+// throttledErrorHandler implements otel.ErrorHandler. It prints the error once
+// per interval so a misconfigured (or absent) collector doesn't spam logs.
+type throttledErrorHandler struct {
+	interval  time.Duration
+	lastPrint atomic.Int64 // unix nanos of last print
+	mu        sync.Mutex
+}
+
+func newThrottledErrorHandler(interval time.Duration) *throttledErrorHandler {
+	return &throttledErrorHandler{interval: interval}
+}
+
+func (h *throttledErrorHandler) Handle(err error) {
+	now := time.Now().UnixNano()
+	last := h.lastPrint.Load()
+	if now-last < h.interval.Nanoseconds() {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	// Double-check after acquiring the lock.
+	if now-h.lastPrint.Load() < h.interval.Nanoseconds() {
+		return
+	}
+	h.lastPrint.Store(now)
+	// Connection errors are throttled to avoid log spam when no collector runs.
+	// All other errors are printed immediately.
+	if isConnErr(err) {
+		fmt.Printf("telemetry: OTLP exporter unreachable (suppressing repeats for %s): %v\n", h.interval, err)
+	} else {
+		fmt.Printf("telemetry: %v\n", err)
+	}
+}
+
+func isConnErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "unavailable") ||
+		strings.Contains(msg, "dial")
+}

@@ -212,8 +212,29 @@ func (s *Service) RevokeAPIToken(ctx context.Context, orgID, userID, id string) 
 			return err
 		}
 		revokedToken = token
-		return s.enqueue(ctx, EventAPITokenRevoked, orgID, apiTokenRevokedPayload{APITokenID: id},
-			events.WithResource(events.Resource{Type: "api_token", ID: id}))
+		if err := s.enqueue(ctx, EventAPITokenRevoked, orgID, apiTokenRevokedPayload{APITokenID: id},
+			events.WithResource(events.Resource{Type: "api_token", ID: id})); err != nil {
+			return err
+		}
+		// GC: when this was the last active token for a service account, delete
+		// the SA so it doesn't accumulate as an invisible orphan. This is safe
+		// because the UI convenience helper (createAPIKey) creates one SA per
+		// token, so an SA with zero remaining active tokens has no other purpose.
+		remaining, countErr := s.apiTokens.CountActiveByServiceAccount(ctx, token.ServiceAccountID)
+		if countErr != nil {
+			// Non-fatal: log and continue; the SA stays orphaned but the token
+			// revocation already succeeded.
+			s.log.WarnContext(ctx, "could not count remaining tokens for sa gc",
+				"service_account_id", token.ServiceAccountID, "error", countErr)
+			return nil
+		}
+		if remaining == 0 {
+			if delErr := s.serviceAccounts.Delete(ctx, token.ServiceAccountID); delErr != nil {
+				s.log.WarnContext(ctx, "could not delete orphaned service account",
+					"service_account_id", token.ServiceAccountID, "error", delErr)
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return err

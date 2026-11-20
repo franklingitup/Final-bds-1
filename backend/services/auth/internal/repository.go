@@ -82,6 +82,10 @@ type APITokenStore interface {
 	// JTI into the shared revocation cache (Redis). Returns NotFound if no
 	// unrevoked token with this ID exists.
 	Revoke(ctx context.Context, id string) (*APIToken, error)
+	// CountActiveByServiceAccount returns the number of non-revoked tokens for
+	// the given service account. Used to decide whether to garbage-collect the
+	// SA after the last token is revoked.
+	CountActiveByServiceAccount(ctx context.Context, serviceAccountID string) (int, error)
 }
 
 // SSOConfigStore persists per-organization SAML SSO configuration.
@@ -351,6 +355,18 @@ func (r *apiTokenRepo) Revoke(ctx context.Context, id string) (*APIToken, error)
 		return nil, database.MapError(err)
 	}
 	return &token, nil
+}
+
+func (r *apiTokenRepo) CountActiveByServiceAccount(ctx context.Context, serviceAccountID string) (int, error) {
+	var count int
+	err := r.db.Conn(ctx).QueryRow(ctx,
+		`SELECT COUNT(*) FROM api_tokens WHERE service_account_id = $1 AND revoked_at IS NULL AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`,
+		serviceAccountID,
+	).Scan(&count)
+	if err != nil {
+		return 0, database.MapError(err)
+	}
+	return count, nil
 }
 
 // scopesOrEmpty normalizes a nil scope slice so it persists as an empty array.
