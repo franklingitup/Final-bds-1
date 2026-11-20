@@ -13,11 +13,22 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/bdsplatform/platform/backend/libs/authz"
 	"github.com/bdsplatform/platform/backend/libs/config"
 	"github.com/bdsplatform/platform/backend/libs/database"
 	"github.com/bdsplatform/platform/backend/libs/events"
 	"github.com/bdsplatform/platform/backend/migrations"
 )
+
+// alwaysOwner grants every user org-owner access. Used in integration tests
+// that exercise the data path, not the authorization path.
+type alwaysOwner struct{}
+
+func (alwaysOwner) GetOrgMember(_ context.Context, userID string) (*authz.OrgMember, error) {
+	return &authz.OrgMember{UserID: userID, Role: authz.OrgOwner, Status: "active"}, nil
+}
+
+const testCallerID = "00000000-0000-0000-0000-000000000001"
 
 func setupIntegration(t *testing.T) (*Service, *database.DB, string) {
 	t.Helper()
@@ -68,10 +79,11 @@ func setupIntegration(t *testing.T) (*Service, *database.DB, string) {
 	})
 
 	svc := NewService(Deps{
-		Projects: NewProjectStore(db),
-		Members:  NewMemberStore(db),
-		Outbox:   events.NewPostgresOutbox(db, "outbox"),
-		Tenant:   db,
+		Projects:   NewProjectStore(db),
+		Members:    NewMemberStore(db),
+		OrgMembers: alwaysOwner{},
+		Outbox:     events.NewPostgresOutbox(db, "outbox"),
+		Tenant:     db,
 	})
 	return svc, db, orgID
 }
@@ -101,7 +113,7 @@ func TestIntegration_ProjectLifecycle(t *testing.T) {
 	assertOutboxHas(t, db, orgID, EventProjectCreated)
 
 	// Get project.
-	got, err := svc.GetProject(ctx, orgID, p.ID)
+	got, err := svc.GetProject(ctx, orgID, creator, p.ID)
 	if err != nil {
 		t.Fatalf("get project: %v", err)
 	}
@@ -110,7 +122,7 @@ func TestIntegration_ProjectLifecycle(t *testing.T) {
 	}
 
 	// List projects.
-	page, err := svc.ListProjects(ctx, orgID, database.PageRequest{Limit: 10})
+	page, err := svc.ListProjects(ctx, orgID, creator, database.PageRequest{Limit: 10})
 	if err != nil {
 		t.Fatalf("list projects: %v", err)
 	}
@@ -172,7 +184,7 @@ func TestIntegration_MembershipLifecycle(t *testing.T) {
 	assertOutboxHas(t, db, orgID, EventMemberAdded)
 
 	// List members.
-	members, err := svc.ListMembers(ctx, orgID, p.ID, database.PageRequest{Limit: 10})
+	members, err := svc.ListMembers(ctx, orgID, creator, p.ID, database.PageRequest{Limit: 10})
 	if err != nil {
 		t.Fatalf("list members: %v", err)
 	}
@@ -216,7 +228,7 @@ func TestIntegration_DeleteProject(t *testing.T) {
 	assertOutboxHas(t, db, orgID, EventProjectDeleted)
 
 	// Project should not be retrievable.
-	if _, err := svc.GetProject(ctx, orgID, p.ID); !database.IsNotFound(err) {
+	if _, err := svc.GetProject(ctx, orgID, creator, p.ID); !database.IsNotFound(err) {
 		t.Errorf("expected not found after delete, got %v", err)
 	}
 }
@@ -256,7 +268,7 @@ func TestIntegration_CrossTenantIsolation(t *testing.T) {
 	})
 
 	// Trying to access project from org B should not find it.
-	_, err = svc.GetProject(ctx, orgB, p.ID)
+	_, err = svc.GetProject(ctx, orgB, creator, p.ID)
 	if !database.IsNotFound(err) {
 		t.Errorf("expected not found for cross-tenant access, got %v", err)
 	}

@@ -18,11 +18,22 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/bdsplatform/platform/backend/libs/authz"
 	"github.com/bdsplatform/platform/backend/libs/config"
 	"github.com/bdsplatform/platform/backend/libs/database"
 	"github.com/bdsplatform/platform/backend/libs/events"
 	"github.com/bdsplatform/platform/backend/migrations"
 )
+
+// alwaysOwner is a stub OrgMemberStore that grants every user owner access.
+// Used in integration tests that exercise the query path, not authorization.
+type alwaysOwner struct{}
+
+func (alwaysOwner) GetOrgMember(_ context.Context, userID string) (*authz.OrgMember, error) {
+	return &authz.OrgMember{UserID: userID, Role: authz.OrgOwner, Status: "active"}, nil
+}
+
+const testCallerID = "00000000-0000-0000-0000-000000000001"
 
 func setupIntegration(t *testing.T) (*Service, *database.DB) {
 	t.Helper()
@@ -53,7 +64,7 @@ func setupIntegration(t *testing.T) (*Service, *database.DB) {
 		t.Fatalf("migrate up: %v", err)
 	}
 
-	svc := NewService(Deps{Store: NewAuditLogStore(db), Tenant: db})
+	svc := NewService(Deps{Store: NewAuditLogStore(db), Tenant: db, OrgMembers: alwaysOwner{}})
 	return svc, db
 }
 
@@ -81,7 +92,7 @@ func TestIntegration_RecordAndQuery(t *testing.T) {
 	authEvt := record(t, svc, "auth.user.created", org, "user-2", "user", "user-2")
 
 	// List all for the org.
-	page, err := svc.ListLogs(ctx, org, AuditFilter{}, database.PageRequest{})
+	page, err := svc.ListLogs(ctx, org, testCallerID, AuditFilter{}, database.PageRequest{})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -90,7 +101,7 @@ func TestIntegration_RecordAndQuery(t *testing.T) {
 	}
 
 	// Filter by domain.
-	tenantPage, err := svc.ListLogs(ctx, org, AuditFilter{Domain: "tenant"}, database.PageRequest{})
+	tenantPage, err := svc.ListLogs(ctx, org, testCallerID, AuditFilter{Domain: "tenant"}, database.PageRequest{})
 	if err != nil {
 		t.Fatalf("list tenant: %v", err)
 	}
@@ -99,7 +110,7 @@ func TestIntegration_RecordAndQuery(t *testing.T) {
 	}
 
 	// Filter by exact event type.
-	typePage, err := svc.ListLogs(ctx, org, AuditFilter{EventType: "auth.user.created"}, database.PageRequest{})
+	typePage, err := svc.ListLogs(ctx, org, testCallerID, AuditFilter{EventType: "auth.user.created"}, database.PageRequest{})
 	if err != nil {
 		t.Fatalf("list by type: %v", err)
 	}
@@ -108,7 +119,7 @@ func TestIntegration_RecordAndQuery(t *testing.T) {
 	}
 
 	// Get by event id.
-	got, err := svc.GetLog(ctx, org, authEvt.EventID)
+	got, err := svc.GetLog(ctx, org, testCallerID, authEvt.EventID)
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
@@ -140,7 +151,7 @@ func TestIntegration_IdempotentInsert(t *testing.T) {
 		t.Error("expected redelivered event to be a no-op insert")
 	}
 
-	page, err := svc.ListLogs(ctx, org, AuditFilter{}, database.PageRequest{})
+	page, err := svc.ListLogs(ctx, org, testCallerID, AuditFilter{}, database.PageRequest{})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -159,7 +170,7 @@ func TestIntegration_TimeRangeFilterAndPagination(t *testing.T) {
 	}
 
 	// First page of 2.
-	page1, err := svc.ListLogs(ctx, org, AuditFilter{}, database.PageRequest{Limit: 2})
+	page1, err := svc.ListLogs(ctx, org, testCallerID, AuditFilter{}, database.PageRequest{Limit: 2})
 	if err != nil {
 		t.Fatalf("page1: %v", err)
 	}
@@ -167,7 +178,7 @@ func TestIntegration_TimeRangeFilterAndPagination(t *testing.T) {
 		t.Fatalf("expected a full first page with a cursor, got %d items cursor=%q", len(page1.Items), page1.NextCursor)
 	}
 	// Second page continues from the cursor.
-	page2, err := svc.ListLogs(ctx, org, AuditFilter{}, database.PageRequest{Limit: 2, Cursor: page1.NextCursor})
+	page2, err := svc.ListLogs(ctx, org, testCallerID, AuditFilter{}, database.PageRequest{Limit: 2, Cursor: page1.NextCursor})
 	if err != nil {
 		t.Fatalf("page2: %v", err)
 	}
@@ -180,7 +191,7 @@ func TestIntegration_TimeRangeFilterAndPagination(t *testing.T) {
 
 	// 'to' bound in the past excludes everything.
 	past := time.Now().Add(-time.Hour)
-	empty, err := svc.ListLogs(ctx, org, AuditFilter{To: &past}, database.PageRequest{})
+	empty, err := svc.ListLogs(ctx, org, testCallerID, AuditFilter{To: &past}, database.PageRequest{})
 	if err != nil {
 		t.Fatalf("past filter: %v", err)
 	}
@@ -198,7 +209,7 @@ func TestIntegration_RLSIsolatesOrgs(t *testing.T) {
 	record(t, svc, "tenant.organization.created", orgA, "user-a", "organization", orgA)
 
 	// Org B sees none of org A's records.
-	page, err := svc.ListLogs(ctx, orgB, AuditFilter{}, database.PageRequest{})
+	page, err := svc.ListLogs(ctx, orgB, testCallerID, AuditFilter{}, database.PageRequest{})
 	if err != nil {
 		t.Fatalf("list orgB: %v", err)
 	}

@@ -104,7 +104,7 @@ RETURNING created_at, updated_at, version`
 
 func (r *domainRepo) GetByID(ctx context.Context, id string) (*Domain, error) {
 	d, err := database.QueryOne[Domain](ctx, r.db.Conn(ctx),
-		"SELECT * FROM domains WHERE id = $1", id)
+		"SELECT * FROM domains WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +217,7 @@ func (r *domainRepo) UpdateVerification(ctx context.Context, id, status string, 
 }
 
 func (r *domainRepo) Delete(ctx context.Context, id string) error {
-	const sql = `UPDATE domains SET status = 'deleted', version = version + 1, updated_at = now() WHERE id = $1`
+	const sql = `UPDATE domains SET status = 'deleted', version = version + 1, updated_at = now() WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`
 	tag, err := r.db.Conn(ctx).Exec(ctx, sql, id)
 	if err != nil {
 		return database.MapError(err)
@@ -267,7 +267,7 @@ RETURNING created_at, updated_at`
 
 func (r *certificateRepo) GetByID(ctx context.Context, id string) (*Certificate, error) {
 	c, err := database.QueryOne[Certificate](ctx, r.db.Conn(ctx),
-		"SELECT * FROM certificates WHERE id = $1", id)
+		"SELECT * FROM certificates WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}
@@ -324,7 +324,7 @@ func (r *certificateRepo) UpdateStatus(ctx context.Context, id, status string, e
 }
 
 func (r *certificateRepo) Delete(ctx context.Context, id string) error {
-	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM certificates WHERE id = $1", id)
+	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM certificates WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return database.MapError(err)
 	}
@@ -442,7 +442,7 @@ RETURNING id, created_at, updated_at, generation`
 
 func (r *ingressRepo) GetByID(ctx context.Context, id string) (*IngressRecord, error) {
 	i, err := database.QueryOne[IngressRecord](ctx, r.db.Conn(ctx),
-		"SELECT * FROM ingress_records WHERE id = $1", id)
+		"SELECT * FROM ingress_records WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}
@@ -507,7 +507,7 @@ WHERE id = $4`
 }
 
 func (r *ingressRepo) Delete(ctx context.Context, id string) error {
-	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM ingress_records WHERE id = $1", id)
+	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM ingress_records WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return database.MapError(err)
 	}

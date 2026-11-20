@@ -17,11 +17,21 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
+	"github.com/bdsplatform/platform/backend/libs/authz"
 	"github.com/bdsplatform/platform/backend/libs/config"
 	"github.com/bdsplatform/platform/backend/libs/database"
 	"github.com/bdsplatform/platform/backend/libs/events"
+	libmw "github.com/bdsplatform/platform/backend/libs/middleware"
 	"github.com/bdsplatform/platform/backend/migrations"
 )
+
+// alwaysOwner grants every user org-owner access. Used in integration tests
+// that exercise the data path, not the authorization path.
+type alwaysOwner struct{}
+
+func (alwaysOwner) GetOrgMember(_ context.Context, userID string) (*authz.OrgMember, error) {
+	return &authz.OrgMember{UserID: userID, Role: authz.OrgOwner, Status: "active"}, nil
+}
 
 type testGateway struct {
 	app      *fiber.App
@@ -79,9 +89,9 @@ func setupGateway(t *testing.T) *testGateway {
 	// Seed an organization.
 	orgID := uuid.NewString()
 	_, err = db.Pool.Exec(ctx, `
-INSERT INTO organizations (id, name, slug, owner_user_id) 
-VALUES ($1, 'Test Org', 'test-org', $2)
-ON CONFLICT (id) DO NOTHING`, orgID, uuid.NewString())
+INSERT INTO organizations (id, name, slug) 
+VALUES ($1::uuid, 'Test Org', 'test-org-'||left($1::text, 8))
+ON CONFLICT (id) DO NOTHING`, orgID)
 	if err != nil {
 		t.Fatalf("seed org: %v", err)
 	}
@@ -91,19 +101,16 @@ ON CONFLICT (id) DO NOTHING`, orgID, uuid.NewString())
 		Clusters:   NewClusterStore(db),
 		Tokens:     NewTokenStore(db),
 		Heartbeats: NewHeartbeatStore(db),
+		OrgMembers: alwaysOwner{},
 		Outbox:     outbox,
 		Tenant:     db,
 	})
 	handler := NewHandler(svc, NewTokenVerifier(cfg.Auth))
+	agentHandler := NewAgentHandler(svc, NewClusterValidator(NewClusterStore(db), nil), nil)
 
-	app := fiber.New(fiber.Config{ErrorHandler: func(c *fiber.Ctx, err error) error {
-		code := fiber.StatusInternalServerError
-		if e, ok := err.(*fiber.Error); ok {
-			code = e.Code
-		}
-		return c.Status(code).JSON(fiber.Map{"error": err.Error()})
-	}})
+	app := fiber.New(fiber.Config{ErrorHandler: libmw.ErrorHandler()})
 	RegisterRoutes(app, handler, nil)
+	RegisterAgentRoutes(app, agentHandler)
 
 	return &testGateway{
 		app:    app,
@@ -144,6 +151,24 @@ func (g *testGateway) request(t *testing.T, method, path string, body any, token
 	resp, err := g.app.Test(req, -1)
 	if err != nil {
 		t.Fatalf("request %s %s: %v", method, path, err)
+	}
+	return resp
+}
+
+func (g *testGateway) agentRequest(t *testing.T, method, path string, body any, clusterID, agentID string) *http.Response {
+	t.Helper()
+	var bodyReader io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		bodyReader = bytes.NewReader(b)
+	}
+	req := httptest.NewRequest(method, path, bodyReader)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Cluster-ID", clusterID)
+	req.Header.Set("X-Agent-ID", agentID)
+	resp, err := g.app.Test(req, -1)
+	if err != nil {
+		t.Fatalf("agentRequest %s %s: %v", method, path, err)
 	}
 	return resp
 }
@@ -248,7 +273,8 @@ func TestIntegration_AgentRegistration(t *testing.T) {
 
 	// Generate registration token.
 	resp = g.request(t, "POST", "/v1/organizations/"+g.orgID+"/clusters/"+cluster.ID+"/tokens", GenerateTokenRequest{
-		ExpiresIn: "1h",
+		ExpiresIn:            "1h",
+		ControlPlaneEndpoint: "https://control.example.local",
 	}, token)
 	if resp.StatusCode != http.StatusCreated {
 		body, _ := io.ReadAll(resp.Body)
@@ -290,13 +316,13 @@ func TestIntegration_AgentRegistration(t *testing.T) {
 	}
 	g.assertOutboxHas(t, EventClusterRegistered)
 
-	// Send heartbeat.
-	resp = g.request(t, "POST", "/v1/organizations/"+g.orgID+"/clusters/"+cluster.ID+"/heartbeat", AgentHeartbeatRequest{
+	// Send heartbeat via agent credential route.
+	resp = g.agentRequest(t, "POST", "/v1/agent/clusters/"+cluster.ID+"/heartbeat", AgentHeartbeatRequest{
 		AgentID:           "agent-int-test",
 		KubernetesVersion: "1.28.6",
 		NodeCount:         4,
 		APIServerHealthy:  true,
-	}, token)
+	}, cluster.ID, "agent-int-test")
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		t.Fatalf("heartbeat status = %d, body = %s", resp.StatusCode, body)
@@ -333,9 +359,9 @@ func TestIntegration_CrossTenantIsolation(t *testing.T) {
 	// Create another org.
 	otherOrgID := uuid.NewString()
 	_, _ = g.db.Pool.Exec(ctx, `
-INSERT INTO organizations (id, name, slug, owner_user_id) 
-VALUES ($1, 'Other Org', 'other-org', $2)
-ON CONFLICT (id) DO NOTHING`, otherOrgID, uuid.NewString())
+INSERT INTO organizations (id, name, slug) 
+VALUES ($1::uuid, 'Other Org', 'other-org-'||left($1::text, 8))
+ON CONFLICT (id) DO NOTHING`, otherOrgID)
 
 	userID := uuid.NewString()
 	token := g.signToken(userID, "test@example.com")
@@ -379,7 +405,9 @@ func TestIntegration_TokenRevocation(t *testing.T) {
 	resp.Body.Close()
 
 	// Generate token.
-	resp = g.request(t, "POST", "/v1/organizations/"+g.orgID+"/clusters/"+cluster.ID+"/tokens", GenerateTokenRequest{}, token)
+	resp = g.request(t, "POST", "/v1/organizations/"+g.orgID+"/clusters/"+cluster.ID+"/tokens", GenerateTokenRequest{
+		ControlPlaneEndpoint: "https://control.example.local",
+	}, token)
 	var regToken TokenWithSecret
 	json.NewDecoder(resp.Body).Decode(&regToken)
 	resp.Body.Close()

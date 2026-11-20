@@ -13,11 +13,26 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bdsplatform/platform/backend/libs/authz"
 	"github.com/bdsplatform/platform/backend/libs/config"
 	"github.com/bdsplatform/platform/backend/libs/database"
 	"github.com/bdsplatform/platform/backend/libs/events"
 	"github.com/bdsplatform/platform/backend/migrations"
 )
+
+// alwaysOwner grants every user org-owner access. Used in integration tests
+// that exercise the data path, not the authorization path.
+type alwaysOwner struct{}
+
+func (alwaysOwner) GetOrgMember(_ context.Context, userID string) (*authz.OrgMember, error) {
+	return &authz.OrgMember{UserID: userID, Role: authz.OrgOwner, Status: "active"}, nil
+}
+
+type alwaysProjectAdmin struct{}
+
+func (alwaysProjectAdmin) GetProjectMember(_ context.Context, projectID, userID string) (*authz.ProjectMember, error) {
+	return &authz.ProjectMember{UserID: userID, ProjectID: projectID, Role: authz.ProjectAdmin}, nil
+}
 
 func testDB(t *testing.T) *database.DB {
 	t.Helper()
@@ -29,6 +44,8 @@ func testDB(t *testing.T) *database.DB {
 
 	cfg := config.Config{}
 	cfg.Database.URL = dsn
+	cfg.Database.MaxConns = 10
+	cfg.Database.MinConns = 1
 
 	ctx := context.Background()
 	db, err := database.Connect(ctx, cfg)
@@ -57,9 +74,18 @@ func testDB(t *testing.T) *database.DB {
 
 func cleanupTestData(t *testing.T, db *database.DB) {
 	ctx := context.Background()
-	tables := []string{"releases", "deployments", "applications", "outbox"}
+	// Order matters: leaf tables first to avoid FK violations.
+	// After migration 0009, releases can be deleted via cascade from deployments
+	// (the releases_immutable trigger now allows DELETE, blocking only content
+	// mutations via UPDATE). Direct DELETE on releases is still blocked by the
+	// trigger; we delete via their parent deployments instead.
+	tables := []string{
+		"promotion_requests", "environments",
+		"deployments", // cascades to releases
+		"applications", "outbox",
+	}
 	for _, table := range tables {
-		_, err := db.Pool().Exec(ctx, "DELETE FROM "+table+" WHERE true")
+		_, err := db.Pool.Exec(ctx, "DELETE FROM "+table+" WHERE true")
 		if err != nil {
 			t.Logf("cleanup %s: %v", table, err)
 		}
@@ -69,40 +95,40 @@ func cleanupTestData(t *testing.T, db *database.DB) {
 func createTestOrg(t *testing.T, db *database.DB, orgID string) {
 	t.Helper()
 	ctx := context.Background()
-	_, err := db.Pool().Exec(ctx, `
+	_, err := db.Pool.Exec(ctx, `
 		INSERT INTO organizations (id, name, slug) 
-		VALUES ($1, 'Test Org', 'test-org-'||substr($1::text, 1, 8))
-		ON CONFLICT DO NOTHING`, orgID)
+		VALUES ($1::uuid, 'Test Org', 'test-org-'||left($2, 8))
+		ON CONFLICT DO NOTHING`, orgID, orgID)
 	require.NoError(t, err)
 }
 
 func createTestProject(t *testing.T, db *database.DB, orgID, projectID string) {
 	t.Helper()
 	ctx := context.Background()
-	_, err := db.Pool().Exec(ctx, `
+	_, err := db.Pool.Exec(ctx, `
 		INSERT INTO projects (id, org_id, name, slug, status) 
-		VALUES ($1, $2, 'Test Project', 'test-project-'||substr($1::text, 1, 8), 'active')
-		ON CONFLICT DO NOTHING`, projectID, orgID)
+		VALUES ($1::uuid, $2::uuid, 'Test Project', 'test-project-'||left($3, 8), 'active')
+		ON CONFLICT DO NOTHING`, projectID, orgID, projectID)
 	require.NoError(t, err)
 }
 
 func createTestCluster(t *testing.T, db *database.DB, orgID, clusterID string) {
 	t.Helper()
 	ctx := context.Background()
-	_, err := db.Pool().Exec(ctx, `
+	_, err := db.Pool.Exec(ctx, `
 		INSERT INTO clusters (id, org_id, name, slug, status) 
-		VALUES ($1, $2, 'Test Cluster', 'test-cluster-'||substr($1::text, 1, 8), 'connected')
-		ON CONFLICT DO NOTHING`, clusterID, orgID)
+		VALUES ($1::uuid, $2::uuid, 'Test Cluster', 'test-cluster-'||left($3, 8), 'connected')
+		ON CONFLICT DO NOTHING`, clusterID, orgID, clusterID)
 	require.NoError(t, err)
 }
 
 func createTestClusterWithAgent(t *testing.T, db *database.DB, orgID, clusterID, agentID string) {
 	t.Helper()
 	ctx := context.Background()
-	_, err := db.Pool().Exec(ctx, `
+	_, err := db.Pool.Exec(ctx, `
 		INSERT INTO clusters (id, org_id, name, slug, status, agent_id) 
-		VALUES ($1, $2, 'Test Cluster', 'test-cluster-'||substr($1::text, 1, 8), 'connected', $3)
-		ON CONFLICT DO NOTHING`, clusterID, orgID, agentID)
+		VALUES ($1::uuid, $2::uuid, 'Test Cluster', 'test-cluster-'||left($3, 8), 'connected', $4::uuid)
+		ON CONFLICT DO NOTHING`, clusterID, orgID, clusterID, agentID)
 	require.NoError(t, err)
 }
 
@@ -122,8 +148,10 @@ func TestIntegration_CreateApplication(t *testing.T) {
 		Applications: NewApplicationStore(db),
 		Deployments:  NewDeploymentStore(db),
 		Releases:     NewReleaseStore(db),
-		Outbox:       outbox,
-		Tenant:       db,
+		Outbox:          outbox,
+		Tenant:          db,
+		OrgMembers:      alwaysOwner{},
+		ProjectMembers:  alwaysProjectAdmin{},
 	})
 
 	app, err := svc.CreateApplication(ctx, orgID, projectID, userID, CreateApplicationRequest{
@@ -156,8 +184,10 @@ func TestIntegration_FullDeploymentLifecycle(t *testing.T) {
 		Applications: NewApplicationStore(db),
 		Deployments:  NewDeploymentStore(db),
 		Releases:     NewReleaseStore(db),
-		Outbox:       outbox,
-		Tenant:       db,
+		Outbox:          outbox,
+		Tenant:          db,
+		OrgMembers:      alwaysOwner{},
+		ProjectMembers:  alwaysProjectAdmin{},
 	})
 
 	// 1. Create application.
@@ -179,19 +209,19 @@ func TestIntegration_FullDeploymentLifecycle(t *testing.T) {
 	assert.Equal(t, 1, rel.Revision)
 
 	// 3. Mark started.
-	err = svc.MarkDeploymentStarted(ctx, orgID, dep.ID, rel.ID)
+	err = svc.MarkDeploymentStarted(ctx, orgID, userID, dep.ID, rel.ID)
 	require.NoError(t, err)
 
 	// Verify status.
-	fetchedDep, _, err := svc.GetDeployment(ctx, orgID, dep.ID)
+	fetchedDep, _, err := svc.GetDeployment(ctx, orgID, userID, dep.ID)
 	require.NoError(t, err)
 	assert.Equal(t, StatusRunning, fetchedDep.Status)
 
 	// 4. Mark succeeded.
-	err = svc.MarkDeploymentSucceeded(ctx, orgID, dep.ID, rel.ID, 3)
+	err = svc.MarkDeploymentSucceeded(ctx, orgID, userID, dep.ID, rel.ID, 3)
 	require.NoError(t, err)
 
-	fetchedDep, _, err = svc.GetDeployment(ctx, orgID, dep.ID)
+	fetchedDep, _, err = svc.GetDeployment(ctx, orgID, userID, dep.ID)
 	require.NoError(t, err)
 	assert.Equal(t, StatusSucceeded, fetchedDep.Status)
 	assert.Equal(t, 3, fetchedDep.ReadyReplicas)
@@ -206,7 +236,7 @@ func TestIntegration_FullDeploymentLifecycle(t *testing.T) {
 	assert.Equal(t, 2, newRel.Revision)
 
 	// 6. Mark revision 2 as failed.
-	err = svc.MarkDeploymentFailed(ctx, orgID, dep.ID, newRel.ID, "OOM killed")
+	err = svc.MarkDeploymentFailed(ctx, orgID, userID, dep.ID, newRel.ID, "OOM killed")
 	require.NoError(t, err)
 
 	// 7. Rollback to previous successful.
@@ -216,7 +246,7 @@ func TestIntegration_FullDeploymentLifecycle(t *testing.T) {
 	assert.Equal(t, 3, rollbackRel.Revision)
 
 	// Verify releases.
-	releases, err := svc.ListReleases(ctx, orgID, dep.ID, database.PageRequest{Limit: 10})
+	releases, err := svc.ListReleases(ctx, orgID, userID, dep.ID, database.PageRequest{Limit: 10})
 	require.NoError(t, err)
 	assert.Len(t, releases.Items, 3)
 }
@@ -241,8 +271,10 @@ func TestIntegration_ListDeploymentsByCluster(t *testing.T) {
 		Applications: NewApplicationStore(db),
 		Deployments:  NewDeploymentStore(db),
 		Releases:     NewReleaseStore(db),
-		Outbox:       outbox,
-		Tenant:       db,
+		Outbox:          outbox,
+		Tenant:          db,
+		OrgMembers:      alwaysOwner{},
+		ProjectMembers:  alwaysProjectAdmin{},
 	})
 
 	// Create applications and deployments.
@@ -267,12 +299,12 @@ func TestIntegration_ListDeploymentsByCluster(t *testing.T) {
 	})
 
 	// List by clusterID.
-	deps, err := svc.ListDeploymentsByCluster(ctx, orgID, clusterID, database.PageRequest{Limit: 10})
+	deps, err := svc.ListDeploymentsByCluster(ctx, orgID, userID, clusterID, database.PageRequest{Limit: 10})
 	require.NoError(t, err)
 	assert.Len(t, deps.Items, 2)
 
 	// List by otherClusterID.
-	deps, err = svc.ListDeploymentsByCluster(ctx, orgID, otherClusterID, database.PageRequest{Limit: 10})
+	deps, err = svc.ListDeploymentsByCluster(ctx, orgID, userID, otherClusterID, database.PageRequest{Limit: 10})
 	require.NoError(t, err)
 	assert.Len(t, deps.Items, 1)
 }
@@ -297,8 +329,10 @@ func TestIntegration_RLS_TenantIsolation(t *testing.T) {
 		Applications: NewApplicationStore(db),
 		Deployments:  NewDeploymentStore(db),
 		Releases:     NewReleaseStore(db),
-		Outbox:       outbox,
-		Tenant:       db,
+		Outbox:          outbox,
+		Tenant:          db,
+		OrgMembers:      alwaysOwner{},
+		ProjectMembers:  alwaysProjectAdmin{},
 	})
 
 	// Create app in org1.
@@ -314,7 +348,7 @@ func TestIntegration_RLS_TenantIsolation(t *testing.T) {
 	require.NoError(t, err)
 
 	// List apps in org1 - should only see org1's app.
-	apps, err := svc.ListApplications(ctx, org1, proj1, database.PageRequest{Limit: 10})
+	apps, err := svc.ListApplications(ctx, org1, userID, proj1, database.PageRequest{Limit: 10})
 	require.NoError(t, err)
 	assert.Len(t, apps.Items, 1)
 	assert.Equal(t, app1.ID, apps.Items[0].ID)
@@ -339,8 +373,10 @@ func TestIntegration_Pagination(t *testing.T) {
 		Applications: NewApplicationStore(db),
 		Deployments:  NewDeploymentStore(db),
 		Releases:     NewReleaseStore(db),
-		Outbox:       outbox,
-		Tenant:       db,
+		Outbox:          outbox,
+		Tenant:          db,
+		OrgMembers:      alwaysOwner{},
+		ProjectMembers:  alwaysProjectAdmin{},
 	})
 
 	// Create 5 applications.
@@ -354,19 +390,19 @@ func TestIntegration_Pagination(t *testing.T) {
 	}
 
 	// Get first page of 2.
-	page1, err := svc.ListApplications(ctx, orgID, projectID, database.PageRequest{Limit: 2})
+	page1, err := svc.ListApplications(ctx, orgID, userID, projectID, database.PageRequest{Limit: 2})
 	require.NoError(t, err)
 	assert.Len(t, page1.Items, 2)
 	assert.NotEmpty(t, page1.NextCursor)
 
 	// Get second page.
-	page2, err := svc.ListApplications(ctx, orgID, projectID, database.PageRequest{Limit: 2, Cursor: page1.NextCursor})
+	page2, err := svc.ListApplications(ctx, orgID, userID, projectID, database.PageRequest{Limit: 2, Cursor: page1.NextCursor})
 	require.NoError(t, err)
 	assert.Len(t, page2.Items, 2)
 	assert.NotEmpty(t, page2.NextCursor)
 
 	// Get third page (should have 1 item).
-	page3, err := svc.ListApplications(ctx, orgID, projectID, database.PageRequest{Limit: 2, Cursor: page2.NextCursor})
+	page3, err := svc.ListApplications(ctx, orgID, userID, projectID, database.PageRequest{Limit: 2, Cursor: page2.NextCursor})
 	require.NoError(t, err)
 	assert.Len(t, page3.Items, 1)
 	assert.Empty(t, page3.NextCursor) // No more pages
@@ -390,8 +426,10 @@ func TestIntegration_OutboxEvents(t *testing.T) {
 		Applications: NewApplicationStore(db),
 		Deployments:  NewDeploymentStore(db),
 		Releases:     NewReleaseStore(db),
-		Outbox:       outbox,
-		Tenant:       db,
+		Outbox:          outbox,
+		Tenant:          db,
+		OrgMembers:      alwaysOwner{},
+		ProjectMembers:  alwaysProjectAdmin{},
 	})
 
 	// Create application.
@@ -411,7 +449,7 @@ func TestIntegration_OutboxEvents(t *testing.T) {
 	require.NoError(t, err)
 
 	// Verify events in outbox.
-	rows, err := db.Pool().Query(ctx, `
+	rows, err := db.Pool.Query(ctx, `
 		SELECT event_type, org_id 
 		FROM outbox 
 		WHERE org_id = $1 
@@ -427,13 +465,12 @@ func TestIntegration_OutboxEvents(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 
-	assert.Contains(t, eventTypes, EventApplicationCreated+".v1")
-	assert.Contains(t, eventTypes, EventDeploymentCreated+".v1")
+	assert.Contains(t, eventTypes, EventApplicationCreated)
+	assert.Contains(t, eventTypes, EventDeploymentCreated)
 
-	// Clean up.
-	_, _ = db.Pool().Exec(ctx, "DELETE FROM releases WHERE deployment_id = $1", dep.ID)
-	_, _ = db.Pool().Exec(ctx, "DELETE FROM deployments WHERE id = $1", dep.ID)
-	_, _ = db.Pool().Exec(ctx, "DELETE FROM applications WHERE id = $1", app.ID)
+	// Clean up (releases are deleted via CASCADE from deployments; direct delete blocked by trigger).
+	_, _ = db.Pool.Exec(ctx, "DELETE FROM deployments WHERE id = $1", dep.ID)
+	_, _ = db.Pool.Exec(ctx, "DELETE FROM applications WHERE id = $1", app.ID)
 }
 
 func TestIntegration_DesiredState(t *testing.T) {
@@ -455,8 +492,10 @@ func TestIntegration_DesiredState(t *testing.T) {
 		Applications: NewApplicationStore(db),
 		Deployments:  NewDeploymentStore(db),
 		Releases:     NewReleaseStore(db),
-		Outbox:       outbox,
-		Tenant:       db,
+		Outbox:          outbox,
+		Tenant:          db,
+		OrgMembers:      alwaysOwner{},
+		ProjectMembers:  alwaysProjectAdmin{},
 	})
 
 	// Create application.
@@ -528,8 +567,10 @@ func TestIntegration_DesiredState_MultipleDeployments(t *testing.T) {
 		Applications: NewApplicationStore(db),
 		Deployments:  NewDeploymentStore(db),
 		Releases:     NewReleaseStore(db),
-		Outbox:       outbox,
-		Tenant:       db,
+		Outbox:          outbox,
+		Tenant:          db,
+		OrgMembers:      alwaysOwner{},
+		ProjectMembers:  alwaysProjectAdmin{},
 	})
 
 	// Create two applications.
@@ -593,8 +634,10 @@ func TestIntegration_DesiredState_LatestRelease(t *testing.T) {
 		Applications: NewApplicationStore(db),
 		Deployments:  NewDeploymentStore(db),
 		Releases:     NewReleaseStore(db),
-		Outbox:       outbox,
-		Tenant:       db,
+		Outbox:          outbox,
+		Tenant:          db,
+		OrgMembers:      alwaysOwner{},
+		ProjectMembers:  alwaysProjectAdmin{},
 	})
 
 	// Create application.
@@ -608,7 +651,7 @@ func TestIntegration_DesiredState_LatestRelease(t *testing.T) {
 	})
 
 	// Mark first release as succeeded.
-	_ = svc.MarkDeploymentSucceeded(ctx, orgID, dep.ID, rel1.ID, 1)
+	_ = svc.MarkDeploymentSucceeded(ctx, orgID, userID, dep.ID, rel1.ID, 1)
 
 	// Update deployment (creates revision 2).
 	newImage := "nginx:2.0"
@@ -642,7 +685,7 @@ func TestIntegration_ClusterValidator(t *testing.T) {
 	createTestOrg(t, db, orgID)
 	createTestClusterWithAgent(t, db, orgID, clusterID, agentID)
 
-	validator := NewClusterValidator(db.Pool(), slog.Default())
+	validator := NewClusterValidator(db.Pool, slog.Default())
 
 	// Valid credentials.
 	gotOrgID, err := validator.ValidateCluster(ctx, clusterID, agentID)
@@ -689,8 +732,10 @@ func TestIntegration_DesiredState_CrossTenantIsolation(t *testing.T) {
 		Applications: NewApplicationStore(db),
 		Deployments:  NewDeploymentStore(db),
 		Releases:     NewReleaseStore(db),
-		Outbox:       outbox,
-		Tenant:       db,
+		Outbox:          outbox,
+		Tenant:          db,
+		OrgMembers:      alwaysOwner{},
+		ProjectMembers:  alwaysProjectAdmin{},
 	})
 
 	// Create deployment in org1.
@@ -777,8 +822,10 @@ func TestIntegration_DesiredState_ExplicitOrgFilter(t *testing.T) {
 		Applications: NewApplicationStore(db),
 		Deployments:  NewDeploymentStore(db),
 		Releases:     NewReleaseStore(db),
-		Outbox:       outbox,
-		Tenant:       db,
+		Outbox:          outbox,
+		Tenant:          db,
+		OrgMembers:      alwaysOwner{},
+		ProjectMembers:  alwaysProjectAdmin{},
 	})
 
 	// Create deployment.
@@ -806,6 +853,249 @@ func TestIntegration_DesiredState_ExplicitOrgFilter(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, desiredRealOrg, 1,
 		"Query with correct org ID should return the deployment")
+}
+
+// TestIntegration_ProjectDeleteCascadesPromotionRequests is a regression test
+// for the RESTRICT→CASCADE migration (0008). It proves that deleting an
+// environment (or the parent application/project) that has a pending promotion
+// request referencing it now succeeds cleanly — previously blocked by
+// ON DELETE RESTRICT on promotion_requests.from_environment_id and
+// promotion_requests.to_environment_id.
+//
+// The test exercises the environment→promotion_requests cascade directly,
+// which is the realistic trigger path:
+//   application → environments (CASCADE) → promotion_requests (was RESTRICT, now CASCADE)
+//
+// A note on releases: the releases_immutable trigger blocks ALL hard-deletes
+// on the releases table (including cascades from deployments). The platform
+// uses soft-deletes for active resources; hard-deletes are for data-cleanup
+// only. For this test we disable the trigger only during the INSERT setup
+// (to satisfy the NOT NULL release_id FK in promotion_requests), and during
+// cleanup. The key assertion is on the environment→promotion cascade path.
+//
+// This test inserts data directly via SQL to avoid authorization complexity;
+// what is under test is purely the database cascade behavior.
+func TestIntegration_ProjectDeleteCascadesPromotionRequests(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+
+	orgID := uuid.NewString()
+	projectID := uuid.NewString()
+	clusterID := uuid.NewString()
+	appID := uuid.NewString()
+	depID := uuid.NewString()
+	releaseID := uuid.NewString()
+	fromEnvID := uuid.NewString()
+	toEnvID := uuid.NewString()
+	promoID := uuid.NewString()
+
+	createTestOrg(t, db, orgID)
+	createTestProject(t, db, orgID, projectID)
+	createTestCluster(t, db, orgID, clusterID)
+
+	pool := db.Pool
+
+	// Create application (no status column — applications use soft-delete via service layer).
+	_, err := pool.Exec(ctx, `
+		INSERT INTO applications (id, org_id, project_id, name, slug, created_at, updated_at)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, 'Cascade Test App', 'cascade-test-'||left($4, 8), now(), now())`,
+		appID, orgID, projectID, appID)
+	require.NoError(t, err)
+
+	// Create deployment.
+	_, err = pool.Exec(ctx, `
+		INSERT INTO deployments (id, org_id, application_id, cluster_id, image, replicas,
+			desired_replicas, status, version, created_at, updated_at)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid,
+			'nginx:cascade-test', 1, 1, 'running', 1, now(), now())`,
+		depID, orgID, appID, clusterID)
+	require.NoError(t, err)
+
+	// Create a release. After migration 0009 the releases_immutable trigger allows
+	// INSERT freely (it only guards UPDATE and now allows DELETE too), so no trigger
+	// bypass is needed.
+	_, err = pool.Exec(ctx, `
+		INSERT INTO releases (id, org_id, deployment_id, revision, image, replicas,
+			config_hash, config, status, created_at)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, 1,
+			'nginx:cascade-test', 1, 'testhash', '{}', 'active', now())`,
+		releaseID, orgID, depID)
+	require.NoError(t, err)
+
+	// Create two environments (staging → production).
+	_, err = pool.Exec(ctx, `
+		INSERT INTO environments (id, org_id, application_id, cluster_id, name, namespace, order_index, created_at, updated_at)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'staging', 'staging', 0, now(), now())`,
+		fromEnvID, orgID, appID, clusterID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO environments (id, org_id, application_id, cluster_id, name, namespace, order_index, created_at, updated_at)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'production', 'production', 1, now(), now())`,
+		toEnvID, orgID, appID, clusterID)
+	require.NoError(t, err)
+
+	// Create a pending promotion request referencing the release and both environments.
+	testUserID := uuid.NewString()
+	_, err = pool.Exec(ctx, `
+		INSERT INTO promotion_requests (id, org_id, application_id, release_id, from_environment_id, to_environment_id,
+			requested_by, status, created_at, updated_at)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid,
+			$7::uuid, 'pending', now(), now())`,
+		promoID, orgID, appID, releaseID, fromEnvID, toEnvID, testUserID)
+	require.NoError(t, err)
+
+	// Sanity check: promotion request is present.
+	var count int
+	err = pool.QueryRow(ctx, "SELECT COUNT(*) FROM promotion_requests WHERE id = $1::uuid", promoID).Scan(&count)
+	require.NoError(t, err)
+	require.Equal(t, 1, count, "promotion_request must exist before the delete")
+
+	// ── THE KEY ASSERTION ─────────────────────────────────────────────────────
+	// Delete the from-environment directly. Before migration 0008 this raised:
+	//   ERROR: update or delete on table "environments" violates foreign key
+	//   constraint "promotion_requests_from_environment_id_fkey"
+	//   DETAIL: Key (id)=(...) is still referenced from table "promotion_requests".
+	//
+	// After migration 0008 (RESTRICT→CASCADE) it must succeed and also remove
+	// the promotion_request that referenced this environment.
+	_, err = pool.Exec(ctx, "DELETE FROM environments WHERE id = $1::uuid", fromEnvID)
+	require.NoError(t, err,
+		"deleting an environment with a pending promotion request must succeed "+
+			"after CASCADE migration (0008 RESTRICT→CASCADE fix)")
+
+	err = pool.QueryRow(ctx, "SELECT COUNT(*) FROM promotion_requests WHERE id = $1::uuid", promoID).Scan(&count)
+	require.NoError(t, err)
+	assert.Equal(t, 0, count,
+		"promotion_request must be cascade-deleted when its from_environment is deleted (regression for 0006 RESTRICT bug)")
+
+	err = pool.QueryRow(ctx, "SELECT COUNT(*) FROM environments WHERE id = $1::uuid", fromEnvID).Scan(&count)
+	require.NoError(t, err)
+	assert.Equal(t, 0, count, "from_environment must be deleted")
+
+	// cleanupTestData (registered in t.Cleanup via testDB) handles the rest.
+	// After migration 0009, releases are removed via cascade from their
+	// parent deployment — no trigger bypass needed.
+}
+
+// TestIntegration_ProjectDeleteFullChain_CascadesPromotionRequests tests the
+// complete real-world project-delete cascade path that was the basis of Issue 4.
+//
+// It uses the exact same SQL that project.Service.DeleteProject executes:
+//   DELETE FROM projects WHERE id = $1
+//
+// and verifies that the full cascade chain succeeds without any manual trigger
+// bypass:
+//
+//   DELETE project
+//     → applications (CASCADE)
+//       → deployments (CASCADE)
+//         → releases (CASCADE — fixed in migration 0009: trigger now allows DELETE)
+//       → environments (CASCADE)
+//         → promotion_requests.from_environment_id (CASCADE — fixed in migration 0008)
+//         → promotion_requests.to_environment_id   (CASCADE — fixed in migration 0008)
+//       → promotion_requests.application_id        (was always CASCADE)
+//     → promotion_requests.release_id              (CASCADE — fixed in migration 0008)
+//
+// Before 0008: FK RESTRICT on promotion_requests.{from,to}_environment_id and
+//              release_id would abort the transaction.
+// Before 0009: releases_immutable trigger's unconditional RAISE on DELETE would
+//              abort the transaction before the FK stage was even reached.
+// After both:  the full chain completes in a single transaction, no bypass needed.
+func TestIntegration_ProjectDeleteFullChain_CascadesPromotionRequests(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+
+	orgID := uuid.NewString()
+	projectID := uuid.NewString()
+	clusterID := uuid.NewString()
+	appID := uuid.NewString()
+	depID := uuid.NewString()
+	releaseID := uuid.NewString()
+	fromEnvID := uuid.NewString()
+	toEnvID := uuid.NewString()
+	promoID := uuid.NewString()
+	testUserID := uuid.NewString()
+
+	createTestOrg(t, db, orgID)
+	createTestProject(t, db, orgID, projectID)
+	createTestCluster(t, db, orgID, clusterID)
+
+	pool := db.Pool
+
+	// ── Set up the full chain (no trigger bypass needed after migration 0009) ─
+
+	_, err := pool.Exec(ctx, `
+		INSERT INTO applications (id, org_id, project_id, name, slug, created_at, updated_at)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, 'Issue4 App', 'issue4-'||left($4, 8), now(), now())`,
+		appID, orgID, projectID, appID)
+	require.NoError(t, err)
+
+	_, err = pool.Exec(ctx, `
+		INSERT INTO deployments (id, org_id, application_id, cluster_id, image, replicas,
+			desired_replicas, status, version, created_at, updated_at)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid,
+			'nginx:issue4', 1, 1, 'running', 1, now(), now())`,
+		depID, orgID, appID, clusterID)
+	require.NoError(t, err)
+
+	// Release INSERT now works without disabling any trigger (migration 0009
+	// changed RAISE EXCEPTION → RETURN OLD on DELETE so cascade deletes proceed).
+	_, err = pool.Exec(ctx, `
+		INSERT INTO releases (id, org_id, deployment_id, revision, image, replicas,
+			config_hash, config, status, created_at)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, 1,
+			'nginx:issue4', 1, 'testhash', '{}', 'active', now())`,
+		releaseID, orgID, depID)
+	require.NoError(t, err)
+
+	_, err = pool.Exec(ctx, `
+		INSERT INTO environments (id, org_id, application_id, cluster_id, name, namespace, order_index, created_at, updated_at)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'staging', 'staging', 0, now(), now())`,
+		fromEnvID, orgID, appID, clusterID)
+	require.NoError(t, err)
+
+	_, err = pool.Exec(ctx, `
+		INSERT INTO environments (id, org_id, application_id, cluster_id, name, namespace, order_index, created_at, updated_at)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'production', 'production', 1, now(), now())`,
+		toEnvID, orgID, appID, clusterID)
+	require.NoError(t, err)
+
+	_, err = pool.Exec(ctx, `
+		INSERT INTO promotion_requests (id, org_id, application_id, release_id,
+			from_environment_id, to_environment_id, requested_by, status, created_at, updated_at)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid,
+			$7::uuid, 'pending', now(), now())`,
+		promoID, orgID, appID, releaseID, fromEnvID, toEnvID, testUserID)
+	require.NoError(t, err)
+
+	// Sanity: the full chain exists.
+	var count int
+	err = pool.QueryRow(ctx, "SELECT COUNT(*) FROM promotion_requests WHERE id = $1::uuid", promoID).Scan(&count)
+	require.NoError(t, err)
+	require.Equal(t, 1, count, "promotion_request must exist before project delete")
+
+	// ── THE KEY ASSERTION ─────────────────────────────────────────────────────
+	// Execute the exact SQL that project.Service.DeleteProject uses.
+	// No trigger bypass. No test-only scaffolding. This is the real production path.
+	_, err = pool.Exec(ctx, "DELETE FROM projects WHERE id = $1::uuid", projectID)
+	require.NoError(t, err,
+		"deleting a project with a live deployment+release+environments+promotion_request "+
+			"must succeed after migrations 0008 (FK CASCADE) and 0009 (trigger allows DELETE)")
+
+	// Every row in the cascade chain must be gone.
+	for _, tc := range []struct{ table, id string }{
+		{"applications", appID},
+		{"deployments", depID},
+		{"releases", releaseID},
+		{"environments", fromEnvID},
+		{"environments", toEnvID},
+		{"promotion_requests", promoID},
+	} {
+		err = pool.QueryRow(ctx,
+			"SELECT COUNT(*) FROM "+tc.table+" WHERE id = $1::uuid", tc.id).Scan(&count)
+		require.NoError(t, err)
+		assert.Equal(t, 0, count, tc.table+" (id="+tc.id+") must be cascade-deleted")
+	}
 }
 
 func strPtr(s string) *string { return &s }

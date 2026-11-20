@@ -222,6 +222,22 @@ func (b *MultiBuilder) buildKanikoJobSpec(ctx context.Context, job *build.BuildJ
 		return JobSpec{}, fmt.Errorf("no git URL specified")
 	}
 
+	// Normalize SSH URLs to HTTPS before any further processing.
+	// Kaniko's git context only supports http(s)://, and PAT/OAuth tokens are
+	// HTTPS credentials. If the stored URL is in SSH form (git@host:owner/repo)
+	// — a common mistake when pasting GitHub clone URLs — convert it now so
+	// that both the SSRF check and the credential injection below work correctly.
+	// This mirrors the same fix applied to the Docker-daemon clone path.
+	if strings.HasPrefix(gitURL, "git@") {
+		normalized, normErr := sshURLToHTTPS(gitURL)
+		if normErr != nil {
+			return JobSpec{}, fmt.Errorf("cannot normalize SSH git URL to HTTPS: %w", normErr)
+		}
+		job.LogWriter(build.LevelInfo, build.StreamSystem,
+			fmt.Sprintf("Normalized SSH git URL to HTTPS for Kaniko context: %s", normalized), nil)
+		gitURL = normalized
+	}
+
 	// Second-layer SSRF check — defence against DNS rebinding.
 	//
 	// The first check runs at the API boundary (CreateBuild /

@@ -45,7 +45,7 @@ RETURNING created_at, updated_at`
 
 func (r *environmentRepo) GetByID(ctx context.Context, id string) (*Environment, error) {
 	e, err := database.QueryOne[Environment](ctx, r.db.Conn(ctx),
-		"SELECT * FROM environments WHERE id = $1", id)
+		"SELECT * FROM environments WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +67,7 @@ UPDATE environments
 SET name = $1, namespace = $2, order_index = $3, updated_at = now()
 WHERE id = $4`
 
-	tag, err := r.db.Conn(ctx).Exec(ctx, sql, e.Name, e.Namespace, e.OrderIndex, e.ID)
+	tag, err := r.db.Conn(ctx).Exec(ctx, sql+" AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", e.Name, e.Namespace, e.OrderIndex, e.ID)
 	if err != nil {
 		return database.MapError(err)
 	}
@@ -79,7 +79,7 @@ WHERE id = $4`
 }
 
 func (r *environmentRepo) Delete(ctx context.Context, id string) error {
-	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM environments WHERE id = $1", id)
+	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM environments WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return database.MapError(err)
 	}
@@ -133,7 +133,7 @@ RETURNING created_at, updated_at`
 
 func (r *promotionRepo) GetByID(ctx context.Context, id string) (*PromotionRequest, error) {
 	p, err := database.QueryOne[PromotionRequest](ctx, r.db.Conn(ctx),
-		"SELECT * FROM promotion_requests WHERE id = $1", id)
+		"SELECT * FROM promotion_requests WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +156,7 @@ SET status = $1, approved_by = $2, approved_at = $3, applied_at = $4,
     rejection_reason = $5, updated_at = now()
 WHERE id = $6`
 
-	tag, err := r.db.Conn(ctx).Exec(ctx, sql,
+	tag, err := r.db.Conn(ctx).Exec(ctx, sql+" AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid",
 		p.Status, p.ApprovedBy, p.ApprovedAt, p.AppliedAt, p.RejectionReason, p.ID)
 	if err != nil {
 		return database.MapError(err)
@@ -177,7 +177,7 @@ func (r *promotionRepo) UpdateIfPending(ctx context.Context, p *PromotionRequest
 UPDATE promotion_requests
 SET status = $1, approved_by = $2, approved_at = $3, applied_at = $4,
     rejection_reason = $5, updated_at = now()
-WHERE id = $6 AND status = 'pending'`
+WHERE id = $6 AND status = 'pending' AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`
 
 	tag, err := r.db.Conn(ctx).Exec(ctx, sql,
 		p.Status, p.ApprovedBy, p.ApprovedAt, p.AppliedAt, p.RejectionReason, p.ID)

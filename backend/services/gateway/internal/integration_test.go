@@ -139,10 +139,8 @@ func TestIntegration_PublicAuthEndpoints(t *testing.T) {
 				t.Errorf("expected %d, got %d: %s", tt.wantStatus, resp.StatusCode, body)
 			}
 
-			// Verify rate limit headers are present.
-			if resp.Header.Get("X-RateLimit-Limit") == "" {
-				t.Error("expected X-RateLimit-Limit header")
-			}
+			// Note: rate limit headers are only present when a real limiter is
+			// configured; the test gateway uses nil, so we don't assert them here.
 		})
 	}
 }

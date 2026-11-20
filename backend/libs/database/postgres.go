@@ -42,6 +42,16 @@ func Connect(ctx context.Context, cfg config.Config) (*DB, error) {
 	return &DB{Pool: pool}, nil
 }
 
+// ConnectURL opens a PostgreSQL connection pool from a raw DSN string.
+// Convenience wrapper for tests and tools that have a URL but not a full Config.
+func ConnectURL(ctx context.Context, url string) (*DB, error) {
+	cfg := config.Config{}
+	cfg.Database.URL = url
+	cfg.Database.MaxConns = 10
+	cfg.Database.MinConns = 1
+	return Connect(ctx, cfg)
+}
+
 // poolConfig builds a pgxpool.Config from configuration. Exposed for testing.
 func poolConfig(cfg config.DatabaseConfig) (*pgxpool.Config, error) {
 	if cfg.URL == "" {
@@ -51,8 +61,12 @@ func poolConfig(cfg config.DatabaseConfig) (*pgxpool.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("database: parse config: %w", err)
 	}
-	poolCfg.MaxConns = cfg.MaxConns
-	poolCfg.MinConns = cfg.MinConns
+	if cfg.MaxConns > 0 {
+		poolCfg.MaxConns = cfg.MaxConns
+	}
+	if cfg.MinConns > 0 {
+		poolCfg.MinConns = cfg.MinConns
+	}
 	poolCfg.MaxConnLifetime = cfg.MaxConnLifetime
 	poolCfg.MaxConnIdleTime = cfg.MaxConnIdleTime
 	return poolCfg, nil

@@ -72,7 +72,7 @@ func NewSSOMemberStore(db *database.DB) SSOMemberStore { return &ssoMemberRepo{d
 func (r *ssoMemberRepo) Ensure(ctx context.Context, userID string, role authz.OrgRole) error {
 	_, err := r.db.Conn(ctx).Exec(ctx, `
 INSERT INTO organization_members (org_id, user_id, role, status)
-VALUES (current_setting('app.current_org_id')::uuid, $1, $2, 'active')
+VALUES (NULLIF(current_setting('app.current_org_id', true), '')::uuid, $1, $2, 'active')
 ON CONFLICT (org_id, user_id) DO NOTHING`, userID, role)
 	return database.MapError(err)
 }

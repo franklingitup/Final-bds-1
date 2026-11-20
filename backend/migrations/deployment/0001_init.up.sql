@@ -119,18 +119,24 @@ ALTER TABLE releases ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON releases
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
--- Prevent updates/deletes on releases (immutable)
+-- Prevent mutation of release content (immutable), but allow deletion.
+-- Immutability means the recorded content (revision, image, config) cannot be
+-- edited after creation — not that a release row can never be removed.
+-- Deletion is allowed so that parent-resource cascade deletes (project →
+-- application → deployment → releases) work without requiring a trigger bypass.
 CREATE OR REPLACE FUNCTION prevent_release_modification()
 RETURNS TRIGGER AS $$
 BEGIN
-    -- Allow status updates only
+    -- Allow status/metadata updates; block content edits.
     IF TG_OP = 'UPDATE' THEN
         IF OLD.revision != NEW.revision OR OLD.image != NEW.image OR OLD.config != NEW.config THEN
             RAISE EXCEPTION 'Releases are immutable; only status fields may be updated';
         END IF;
         RETURN NEW;
     END IF;
-    RAISE EXCEPTION 'Releases are immutable';
+    -- DELETE: allow it. Cascade deletes from parent resources (deployment,
+    -- application, project) must be able to remove release rows.
+    RETURN OLD;
 END;
 $$ LANGUAGE plpgsql;
 

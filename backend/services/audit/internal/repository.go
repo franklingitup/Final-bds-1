@@ -63,7 +63,7 @@ func (r *auditLogRepo) Insert(ctx context.Context, rec AuditLog) (bool, error) {
 
 func (r *auditLogRepo) GetByEventID(ctx context.Context, eventID string) (AuditLog, error) {
 	return database.QueryOne[AuditLog](ctx, r.db.Conn(ctx),
-		"SELECT * FROM audit_logs WHERE event_id = $1", eventID)
+		"SELECT * FROM audit_logs WHERE event_id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')", eventID)
 }
 
 func (r *auditLogRepo) List(ctx context.Context, f AuditFilter, page database.PageRequest) (database.Page[AuditLog], error) {
@@ -108,6 +108,12 @@ func (r *auditLogRepo) List(ctx context.Context, f AuditFilter, page database.Pa
 		args = append(args, cur.CreatedAt, cur.ID)
 		conds = append(conds, fmt.Sprintf("(created_at, id) < ($%d, $%d)", len(args)-1, len(args)))
 	}
+
+	// Defense-in-depth: always filter by the transaction-local org_id so this
+	// query is correct even when the DB role bypasses RLS (e.g. superuser).
+	// This is a SQL expression, not a bind parameter, so it's appended directly.
+	// org_id is TEXT in audit_logs (supports non-UUID "platform" org), so no ::uuid cast.
+	conds = append(conds, "org_id = NULLIF(current_setting('app.current_org_id', true), '')")
 
 	where := ""
 	if len(conds) > 0 {

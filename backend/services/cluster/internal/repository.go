@@ -78,7 +78,7 @@ RETURNING created_at, updated_at, version`
 
 func (r *clusterRepo) GetByID(ctx context.Context, id string) (*Cluster, error) {
 	c, err := database.QueryOne[Cluster](ctx, r.db.Conn(ctx),
-		"SELECT * FROM clusters WHERE id = $1 AND status != 'deleted'", id)
+		"SELECT * FROM clusters WHERE id = $1 AND status != 'deleted' AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +110,7 @@ func (r *clusterRepo) ListConnectedWithoutTenant(ctx context.Context) ([]Cluster
 
 func (r *clusterRepo) GetBySlug(ctx context.Context, slug string) (*Cluster, error) {
 	c, err := database.QueryOne[Cluster](ctx, r.db.Conn(ctx),
-		"SELECT * FROM clusters WHERE slug = $1 AND status != 'deleted'", slug)
+		"SELECT * FROM clusters WHERE slug = $1 AND status != 'deleted' AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", slug)
 	if err != nil {
 		return nil, err
 	}
@@ -129,20 +129,21 @@ func (r *clusterRepo) List(ctx context.Context, req database.PageRequest, status
 		args []any
 	)
 
+	const tenantFilter = "org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid"
 	if status != "" {
 		if cur.IsZero() {
-			sql = "SELECT * FROM clusters WHERE status = $1 ORDER BY created_at DESC, id DESC LIMIT $2"
+			sql = "SELECT * FROM clusters WHERE " + tenantFilter + " AND status = $1 ORDER BY created_at DESC, id DESC LIMIT $2"
 			args = []any{status, req.Limit + 1}
 		} else {
-			sql = "SELECT * FROM clusters WHERE status = $1 AND (created_at, id) < ($2, $3) ORDER BY created_at DESC, id DESC LIMIT $4"
+			sql = "SELECT * FROM clusters WHERE " + tenantFilter + " AND status = $1 AND (created_at, id) < ($2, $3) ORDER BY created_at DESC, id DESC LIMIT $4"
 			args = []any{status, cur.CreatedAt, cur.ID, req.Limit + 1}
 		}
 	} else {
 		if cur.IsZero() {
-			sql = "SELECT * FROM clusters WHERE status != 'deleted' ORDER BY created_at DESC, id DESC LIMIT $1"
+			sql = "SELECT * FROM clusters WHERE " + tenantFilter + " AND status != 'deleted' ORDER BY created_at DESC, id DESC LIMIT $1"
 			args = []any{req.Limit + 1}
 		} else {
-			sql = "SELECT * FROM clusters WHERE status != 'deleted' AND (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT $3"
+			sql = "SELECT * FROM clusters WHERE " + tenantFilter + " AND status != 'deleted' AND (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT $3"
 			args = []any{cur.CreatedAt, cur.ID, req.Limit + 1}
 		}
 	}
@@ -172,7 +173,7 @@ WHERE id = $4 AND version = $5`
 }
 
 func (r *clusterRepo) Delete(ctx context.Context, id string) error {
-	const sql = `UPDATE clusters SET status = 'deleted', version = version + 1, updated_at = now() WHERE id = $1`
+	const sql = `UPDATE clusters SET status = 'deleted', version = version + 1, updated_at = now() WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`
 	tag, err := r.db.Conn(ctx).Exec(ctx, sql, id)
 	if err != nil {
 		return database.MapError(err)
@@ -184,7 +185,7 @@ func (r *clusterRepo) Delete(ctx context.Context, id string) error {
 }
 
 func (r *clusterRepo) UpdateStatus(ctx context.Context, id, status string) error {
-	const sql = `UPDATE clusters SET status = $1, version = version + 1, updated_at = now() WHERE id = $2`
+	const sql = `UPDATE clusters SET status = $1, version = version + 1, updated_at = now() WHERE id = $2 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`
 	tag, err := r.db.Conn(ctx).Exec(ctx, sql, status, id)
 	if err != nil {
 		return database.MapError(err)
@@ -267,7 +268,7 @@ func (r *tokenRepo) GetByHash(ctx context.Context, hash string) (*RegistrationTo
 
 func (r *tokenRepo) GetActiveByCluster(ctx context.Context, clusterID string) (*RegistrationToken, error) {
 	t, err := database.QueryOne[RegistrationToken](ctx, r.db.Conn(ctx),
-		"SELECT * FROM cluster_registration_tokens WHERE cluster_id = $1 AND status = 'active'", clusterID)
+		"SELECT * FROM cluster_registration_tokens WHERE cluster_id = $1 AND status = 'active' AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", clusterID)
 	if err != nil {
 		return nil, err
 	}
@@ -294,7 +295,7 @@ func (r *tokenRepo) Revoke(ctx context.Context, id string) error {
 	const sql = `
 UPDATE cluster_registration_tokens 
 SET status = 'revoked', version = version + 1, updated_at = now() 
-WHERE id = $1 AND status = 'active'`
+WHERE id = $1 AND status = 'active' AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`
 
 	tag, err := r.db.Conn(ctx).Exec(ctx, sql, id)
 	if err != nil {

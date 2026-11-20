@@ -256,7 +256,7 @@ RETURNING id, created_at, updated_at, version`
 
 func (r *serviceAccountRepo) GetByID(ctx context.Context, id string) (*ServiceAccount, error) {
 	sa, err := database.QueryOne[ServiceAccount](ctx, r.db.Conn(ctx),
-		"SELECT * FROM service_accounts WHERE id = $1", id)
+		"SELECT * FROM service_accounts WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}
@@ -274,11 +274,12 @@ func (r *serviceAccountRepo) List(ctx context.Context, req database.PageRequest)
 		sql  string
 		args []any
 	)
+	const tenantFilter = "org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid"
 	if cur.IsZero() {
-		sql = "SELECT * FROM service_accounts ORDER BY created_at DESC, id DESC LIMIT $1"
+		sql = "SELECT * FROM service_accounts WHERE " + tenantFilter + " ORDER BY created_at DESC, id DESC LIMIT $1"
 		args = []any{req.Limit + 1}
 	} else {
-		sql = "SELECT * FROM service_accounts WHERE (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT $3"
+		sql = "SELECT * FROM service_accounts WHERE " + tenantFilter + " AND (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT $3"
 		args = []any{cur.CreatedAt, cur.ID, req.Limit + 1}
 	}
 	items, err := database.QueryAll[ServiceAccount](ctx, r.db.Conn(ctx), sql, args...)
@@ -289,7 +290,7 @@ func (r *serviceAccountRepo) List(ctx context.Context, req database.PageRequest)
 }
 
 func (r *serviceAccountRepo) Delete(ctx context.Context, id string) error {
-	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM service_accounts WHERE id = $1", id)
+	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM service_accounts WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return database.MapError(err)
 	}
@@ -325,11 +326,12 @@ func (r *apiTokenRepo) ListByOrg(ctx context.Context, req database.PageRequest) 
 		sql  string
 		args []any
 	)
+	const tenantFilter = "org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid"
 	if cur.IsZero() {
-		sql = "SELECT * FROM api_tokens ORDER BY created_at DESC, id DESC LIMIT $1"
+		sql = "SELECT * FROM api_tokens WHERE " + tenantFilter + " ORDER BY created_at DESC, id DESC LIMIT $1"
 		args = []any{req.Limit + 1}
 	} else {
-		sql = "SELECT * FROM api_tokens WHERE (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT $3"
+		sql = "SELECT * FROM api_tokens WHERE " + tenantFilter + " AND (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT $3"
 		args = []any{cur.CreatedAt, cur.ID, req.Limit + 1}
 	}
 	items, err := database.QueryAll[APIToken](ctx, r.db.Conn(ctx), sql, args...)
@@ -340,7 +342,7 @@ func (r *apiTokenRepo) ListByOrg(ctx context.Context, req database.PageRequest) 
 }
 
 func (r *apiTokenRepo) Revoke(ctx context.Context, id string) (*APIToken, error) {
-	const sql = `UPDATE api_tokens SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL RETURNING *`
+	const sql = `UPDATE api_tokens SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid RETURNING *`
 	token, err := database.QueryOne[APIToken](ctx, r.db.Conn(ctx), sql, id)
 	if err != nil {
 		if database.IsNotFound(err) {

@@ -185,7 +185,7 @@ func TestIntegration_CrossTenantIsolation(t *testing.T) {
 	ctx := context.Background()
 
 	ownerA := uuid.NewString()
-	orgA, err := svc.CreateOrganization(ctx, ownerA, CreateOrganizationRequest{Name: "A", Slug: "a-" + uuid.NewString()[:8]})
+	orgA, err := svc.CreateOrganization(ctx, ownerA, CreateOrganizationRequest{Name: "OrgA-Isolation", Slug: "a-" + uuid.NewString()[:8]})
 	if err != nil {
 		t.Fatalf("create orgA: %v", err)
 	}

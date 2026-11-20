@@ -145,7 +145,7 @@ func TestIntegration_ServiceAccountLifecycle(t *testing.T) {
 	})
 	assertOutboxHasGlobal(t, db, EventServiceAccountCreated, sa.ID)
 
-	if err := svc.DeleteServiceAccount(ctx, orgID, sa.ID); err != nil {
+	if err := svc.DeleteServiceAccount(ctx, orgID, creator, sa.ID); err != nil {
 		t.Fatalf("delete service account: %v", err)
 	}
 	assertOutboxHasGlobal(t, db, EventServiceAccountDeleted, sa.ID)

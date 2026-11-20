@@ -71,7 +71,7 @@ func (r *secretRepo) GetByID(ctx context.Context, id string) (*Secret, error) {
 		SELECT id, org_id, project_id, name, description, encrypted_value, value_hash,
 		       version, created_by, updated_by, created_at, updated_at, deleted_at
 		FROM secrets
-		WHERE id = $1 AND deleted_at IS NULL`
+		WHERE id = $1 AND deleted_at IS NULL AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`
 
 	var s Secret
 	row := r.db.Conn(ctx).QueryRow(ctx, sql, id)
@@ -92,7 +92,7 @@ func (r *secretRepo) GetByName(ctx context.Context, projectID, name string) (*Se
 		SELECT id, org_id, project_id, name, description, encrypted_value, value_hash,
 		       version, created_by, updated_by, created_at, updated_at, deleted_at
 		FROM secrets
-		WHERE project_id = $1 AND name = $2 AND deleted_at IS NULL`
+		WHERE project_id = $1 AND name = $2 AND deleted_at IS NULL AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`
 
 	var s Secret
 	row := r.db.Conn(ctx).QueryRow(ctx, sql, projectID, name)
@@ -112,7 +112,7 @@ func (r *secretRepo) List(ctx context.Context, projectID string, page database.P
 	args := []any{projectID}
 	argN := 1
 
-	whereClause := "WHERE project_id = $1 AND deleted_at IS NULL"
+	whereClause := "WHERE project_id = $1 AND deleted_at IS NULL AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid"
 
 	// Apply cursor-based pagination
 	if page.Cursor != "" {
@@ -183,7 +183,7 @@ func (r *secretRepo) Update(ctx context.Context, s *Secret) error {
 	const sql = `
 		UPDATE secrets
 		SET description = $1, encrypted_value = $2, value_hash = $3, updated_by = $4, version = version + 1
-		WHERE id = $5 AND version = $6 AND deleted_at IS NULL
+		WHERE id = $5 AND version = $6 AND deleted_at IS NULL AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
 		RETURNING version, updated_at`
 
 	row := r.db.Conn(ctx).QueryRow(ctx, sql,
@@ -210,7 +210,7 @@ func (r *secretRepo) Delete(ctx context.Context, id string) error {
 	const sql = `
 		UPDATE secrets
 		SET deleted_at = $1
-		WHERE id = $2 AND deleted_at IS NULL`
+		WHERE id = $2 AND deleted_at IS NULL AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`
 
 	tag, err := r.db.Conn(ctx).Exec(ctx, sql, time.Now(), id)
 	if err != nil {
@@ -330,7 +330,7 @@ func (r *accessLogRepo) ListBySecret(ctx context.Context, secretID string, limit
 	const sql = `
 		SELECT id, org_id, secret_id, action, performed_by, performed_at, metadata
 		FROM secret_access_logs
-		WHERE secret_id = $1
+		WHERE secret_id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
 		ORDER BY performed_at DESC
 		LIMIT $2`
 

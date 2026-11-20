@@ -109,7 +109,7 @@ RETURNING created_at, updated_at`
 
 func (r *credentialRepo) GetByID(ctx context.Context, id string) (*CloudCredential, error) {
 	c, err := database.QueryOne[CloudCredential](ctx, r.db.Conn(ctx),
-		"SELECT * FROM cloud_credentials WHERE id = $1", id)
+		"SELECT * FROM cloud_credentials WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +118,7 @@ func (r *credentialRepo) GetByID(ctx context.Context, id string) (*CloudCredenti
 
 func (r *credentialRepo) GetByName(ctx context.Context, name string) (*CloudCredential, error) {
 	c, err := database.QueryOne[CloudCredential](ctx, r.db.Conn(ctx),
-		"SELECT * FROM cloud_credentials WHERE name = $1", name)
+		"SELECT * FROM cloud_credentials WHERE name = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", name)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +153,7 @@ WHERE id = $8`
 }
 
 func (r *credentialRepo) Delete(ctx context.Context, id string) error {
-	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM cloud_credentials WHERE id = $1", id)
+	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM cloud_credentials WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return database.MapError(err)
 	}
@@ -200,7 +200,7 @@ RETURNING created_at, updated_at`
 
 func (r *templateRepo) GetByID(ctx context.Context, id string) (*ClusterTemplate, error) {
 	t, err := database.QueryOne[ClusterTemplate](ctx, r.db.Conn(ctx),
-		"SELECT * FROM cluster_templates WHERE id = $1", id)
+		"SELECT * FROM cluster_templates WHERE id = $1 AND (org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid OR org_id IS NULL)", id)
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +245,7 @@ WHERE id = $7`
 }
 
 func (r *templateRepo) Delete(ctx context.Context, id string) error {
-	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM cluster_templates WHERE id = $1", id)
+	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM cluster_templates WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return database.MapError(err)
 	}
@@ -289,7 +289,7 @@ RETURNING created_at, updated_at`
 
 func (r *requestRepo) GetByID(ctx context.Context, id string) (*ProvisioningRequest, error) {
 	req, err := database.QueryOne[ProvisioningRequest](ctx, r.db.Conn(ctx),
-		"SELECT * FROM provisioning_requests WHERE id = $1", id)
+		"SELECT * FROM provisioning_requests WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}
@@ -298,7 +298,7 @@ func (r *requestRepo) GetByID(ctx context.Context, id string) (*ProvisioningRequ
 
 func (r *requestRepo) GetByName(ctx context.Context, name string) (*ProvisioningRequest, error) {
 	req, err := database.QueryOne[ProvisioningRequest](ctx, r.db.Conn(ctx),
-		"SELECT * FROM provisioning_requests WHERE name = $1", name)
+		"SELECT * FROM provisioning_requests WHERE name = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", name)
 	if err != nil {
 		return nil, err
 	}
@@ -359,7 +359,7 @@ func (r *requestRepo) UpdateStatus(ctx context.Context, id, status string, errMs
 }
 
 func (r *requestRepo) Delete(ctx context.Context, id string) error {
-	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM provisioning_requests WHERE id = $1", id)
+	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM provisioning_requests WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return database.MapError(err)
 	}
@@ -400,7 +400,7 @@ RETURNING created_at, updated_at`
 
 func (r *sessionRepo) GetByID(ctx context.Context, id string) (*InstallSession, error) {
 	s, err := database.QueryOne[InstallSession](ctx, r.db.Conn(ctx),
-		"SELECT * FROM install_sessions WHERE id = $1", id)
+		"SELECT * FROM install_sessions WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}
@@ -596,7 +596,7 @@ WHERE token_hash = $3 AND status = 'active'`
 }
 
 func (r *bootstrapTokenRepo) Revoke(ctx context.Context, id string) error {
-	const sql = `UPDATE bootstrap_tokens SET status = 'revoked' WHERE id = $1`
+	const sql = `UPDATE bootstrap_tokens SET status = 'revoked' WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`
 	tag, err := r.db.Conn(ctx).Exec(ctx, sql, id)
 	if err != nil {
 		return database.MapError(err)

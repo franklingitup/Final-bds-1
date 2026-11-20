@@ -62,7 +62,7 @@ RETURNING created_at, updated_at, version`
 
 func (r *projectRepo) GetByID(ctx context.Context, id string) (*Project, error) {
 	p, err := database.QueryOne[Project](ctx, r.db.Conn(ctx),
-		"SELECT * FROM projects WHERE id = $1", id)
+		"SELECT * FROM projects WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +71,7 @@ func (r *projectRepo) GetByID(ctx context.Context, id string) (*Project, error) 
 
 func (r *projectRepo) GetBySlug(ctx context.Context, slug string) (*Project, error) {
 	p, err := database.QueryOne[Project](ctx, r.db.Conn(ctx),
-		"SELECT * FROM projects WHERE slug = $1", slug)
+		"SELECT * FROM projects WHERE slug = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", slug)
 	if err != nil {
 		return nil, err
 	}
@@ -88,11 +88,12 @@ func (r *projectRepo) List(ctx context.Context, req database.PageRequest) (datab
 		sql  string
 		args []any
 	)
+	const tenantFilter = "org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid"
 	if cur.IsZero() {
-		sql = "SELECT * FROM projects ORDER BY created_at DESC, id DESC LIMIT $1"
+		sql = "SELECT * FROM projects WHERE " + tenantFilter + " ORDER BY created_at DESC, id DESC LIMIT $1"
 		args = []any{req.Limit + 1}
 	} else {
-		sql = "SELECT * FROM projects WHERE (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT $3"
+		sql = "SELECT * FROM projects WHERE " + tenantFilter + " AND (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT $3"
 		args = []any{cur.CreatedAt, cur.ID, req.Limit + 1}
 	}
 	items, err := database.QueryAll[Project](ctx, r.db.Conn(ctx), sql, args...)
@@ -119,7 +120,7 @@ WHERE id = $4 AND version = $5`
 }
 
 func (r *projectRepo) Delete(ctx context.Context, id string) error {
-	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM projects WHERE id = $1", id)
+	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM projects WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return database.MapError(err)
 	}
@@ -210,5 +211,5 @@ func (r *memberRepo) Delete(ctx context.Context, projectID, userID string) error
 
 func (r *memberRepo) ListByUser(ctx context.Context, userID string) ([]Member, error) {
 	return database.QueryAll[Member](ctx, r.db.Conn(ctx),
-		"SELECT * FROM project_members WHERE user_id = $1", userID)
+		"SELECT * FROM project_members WHERE user_id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", userID)
 }

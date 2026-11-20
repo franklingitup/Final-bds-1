@@ -87,7 +87,7 @@ RETURNING created_at, updated_at, version`
 
 func (r *applicationRepo) GetByID(ctx context.Context, id string) (*Application, error) {
 	a, err := database.QueryOne[Application](ctx, r.db.Conn(ctx),
-		"SELECT * FROM applications WHERE id = $1", id)
+		"SELECT * FROM applications WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +146,7 @@ WHERE id = $3 AND version = $4`
 }
 
 func (r *applicationRepo) Delete(ctx context.Context, id string) error {
-	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM applications WHERE id = $1", id)
+	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM applications WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return database.MapError(err)
 	}
@@ -194,7 +194,7 @@ RETURNING created_at, updated_at, version`
 
 func (r *deploymentRepo) GetByID(ctx context.Context, id string) (*Deployment, error) {
 	d, err := database.QueryOne[Deployment](ctx, r.db.Conn(ctx),
-		"SELECT * FROM deployments WHERE id = $1 AND status != 'deleted'", id)
+		"SELECT * FROM deployments WHERE id = $1 AND status != 'deleted' AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}
@@ -248,11 +248,12 @@ func (r *deploymentRepo) ListByCluster(ctx context.Context, clusterID string, re
 	var sql string
 	var args []any
 
+	const tenantFilter = "org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid"
 	if cur.IsZero() {
-		sql = "SELECT * FROM deployments WHERE cluster_id = $1 AND status != 'deleted' ORDER BY created_at DESC, id DESC LIMIT $2"
+		sql = "SELECT * FROM deployments WHERE " + tenantFilter + " AND cluster_id = $1 AND status != 'deleted' ORDER BY created_at DESC, id DESC LIMIT $2"
 		args = []any{clusterID, req.Limit + 1}
 	} else {
-		sql = "SELECT * FROM deployments WHERE cluster_id = $1 AND status != 'deleted' AND (created_at, id) < ($2, $3) ORDER BY created_at DESC, id DESC LIMIT $4"
+		sql = "SELECT * FROM deployments WHERE " + tenantFilter + " AND cluster_id = $1 AND status != 'deleted' AND (created_at, id) < ($2, $3) ORDER BY created_at DESC, id DESC LIMIT $4"
 		args = []any{clusterID, cur.CreatedAt, cur.ID, req.Limit + 1}
 	}
 
@@ -310,7 +311,7 @@ func (r *deploymentRepo) UpdateStatus(ctx context.Context, id, status string, re
 }
 
 func (r *deploymentRepo) Delete(ctx context.Context, id string) error {
-	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM deployments WHERE id = $1", id)
+	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM deployments WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return database.MapError(err)
 	}
@@ -320,7 +321,7 @@ func (r *deploymentRepo) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
-// ListByOrg lists all deployments in the org (tenant-scoped via RLS).
+// ListByOrg lists all deployments in the org (tenant-scoped via RLS + explicit org_id filter).
 func (r *deploymentRepo) ListByOrg(ctx context.Context, req database.PageRequest) (database.Page[Deployment], error) {
 	req = req.Normalize()
 	cur, err := database.DecodeCursor(req.Cursor)
@@ -331,11 +332,12 @@ func (r *deploymentRepo) ListByOrg(ctx context.Context, req database.PageRequest
 	var sql string
 	var args []any
 
+	const tenantFilter = "org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid"
 	if cur.IsZero() {
-		sql = "SELECT * FROM deployments WHERE status != 'deleted' ORDER BY created_at DESC, id DESC LIMIT $1"
+		sql = "SELECT * FROM deployments WHERE " + tenantFilter + " AND status != 'deleted' ORDER BY created_at DESC, id DESC LIMIT $1"
 		args = []any{req.Limit + 1}
 	} else {
-		sql = "SELECT * FROM deployments WHERE status != 'deleted' AND (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT $3"
+		sql = "SELECT * FROM deployments WHERE " + tenantFilter + " AND status != 'deleted' AND (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT $3"
 		args = []any{cur.CreatedAt, cur.ID, req.Limit + 1}
 	}
 
@@ -347,11 +349,11 @@ func (r *deploymentRepo) ListByOrg(ctx context.Context, req database.PageRequest
 }
 
 // ListAllActive returns all non-deleted deployments in the tenant context.
-// Callers must run this within a tenant-scoped transaction so RLS isolates the
-// org. Results are unpaginated; deployments-per-org is bounded in practice.
+// Callers must run this within a tenant-scoped transaction. The explicit
+// org_id filter provides defense-in-depth when the DB role bypasses RLS.
 func (r *deploymentRepo) ListAllActive(ctx context.Context) ([]Deployment, error) {
 	items, err := database.QueryAll[Deployment](ctx, r.db.Conn(ctx),
-		"SELECT * FROM deployments WHERE status != 'deleted' ORDER BY created_at DESC, id DESC")
+		"SELECT * FROM deployments WHERE status != 'deleted' AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid ORDER BY created_at DESC, id DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -360,7 +362,7 @@ func (r *deploymentRepo) ListAllActive(ctx context.Context) ([]Deployment, error
 
 // SoftDelete marks a deployment as deleted but keeps the record.
 func (r *deploymentRepo) SoftDelete(ctx context.Context, id string) error {
-	const sql = `UPDATE deployments SET status = 'deleted', version = version + 1, updated_at = now() WHERE id = $1`
+	const sql = `UPDATE deployments SET status = 'deleted', version = version + 1, updated_at = now() WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`
 	tag, err := r.db.Conn(ctx).Exec(ctx, sql, id)
 	if err != nil {
 		return database.MapError(err)
@@ -400,7 +402,7 @@ RETURNING created_at`
 
 func (r *releaseRepo) GetByID(ctx context.Context, id string) (*Release, error) {
 	rel, err := database.QueryOne[Release](ctx, r.db.Conn(ctx),
-		"SELECT * FROM releases WHERE id = $1", id)
+		"SELECT * FROM releases WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}

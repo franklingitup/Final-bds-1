@@ -164,8 +164,10 @@ RETURNING id, created_at, updated_at, version`
 }
 
 func (r *memberRepo) GetByUser(ctx context.Context, userID string) (*Member, error) {
+	// Explicitly filter by org_id via the transaction-local tenant setting so
+	// this query is correct even when the DB role bypasses RLS (e.g. superuser).
 	m, err := database.QueryOne[Member](ctx, r.db.Conn(ctx),
-		"SELECT * FROM organization_members WHERE user_id = $1", userID)
+		"SELECT * FROM organization_members WHERE user_id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", userID)
 	if err != nil {
 		return nil, err
 	}
@@ -182,11 +184,14 @@ func (r *memberRepo) List(ctx context.Context, req database.PageRequest) (databa
 		sql  string
 		args []any
 	)
+	// Filter by current tenant explicitly so the query is correct even when the
+	// DB role bypasses RLS (e.g. superuser).
+	const tenantFilter = "org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid"
 	if cur.IsZero() {
-		sql = "SELECT * FROM organization_members ORDER BY created_at DESC, id DESC LIMIT $1"
+		sql = "SELECT * FROM organization_members WHERE " + tenantFilter + " ORDER BY created_at DESC, id DESC LIMIT $1"
 		args = []any{req.Limit + 1}
 	} else {
-		sql = "SELECT * FROM organization_members WHERE (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT $3"
+		sql = "SELECT * FROM organization_members WHERE " + tenantFilter + " AND (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT $3"
 		args = []any{cur.CreatedAt, cur.ID, req.Limit + 1}
 	}
 	items, err := database.QueryAll[Member](ctx, r.db.Conn(ctx), sql, args...)
@@ -199,7 +204,7 @@ func (r *memberRepo) List(ctx context.Context, req database.PageRequest) (databa
 func (r *memberRepo) CountByRole(ctx context.Context, role Role) (int, error) {
 	var n int
 	row := r.db.Conn(ctx).QueryRow(ctx,
-		"SELECT count(*) FROM organization_members WHERE role = $1", role)
+		"SELECT count(*) FROM organization_members WHERE role = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", role)
 	if err := row.Scan(&n); err != nil {
 		return 0, database.MapError(err)
 	}
@@ -208,7 +213,7 @@ func (r *memberRepo) CountByRole(ctx context.Context, role Role) (int, error) {
 
 func (r *memberRepo) UpdateRole(ctx context.Context, userID string, role Role) error {
 	tag, err := r.db.Conn(ctx).Exec(ctx,
-		"UPDATE organization_members SET role = $1, version = version + 1, updated_at = now() WHERE user_id = $2",
+		"UPDATE organization_members SET role = $1, version = version + 1, updated_at = now() WHERE user_id = $2 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid",
 		role, userID)
 	if err != nil {
 		return database.MapError(err)
@@ -221,7 +226,7 @@ func (r *memberRepo) UpdateRole(ctx context.Context, userID string, role Role) e
 
 func (r *memberRepo) Delete(ctx context.Context, userID string) error {
 	tag, err := r.db.Conn(ctx).Exec(ctx,
-		"DELETE FROM organization_members WHERE user_id = $1", userID)
+		"DELETE FROM organization_members WHERE user_id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", userID)
 	if err != nil {
 		return database.MapError(err)
 	}
@@ -276,11 +281,14 @@ func (r *invitationRepo) List(ctx context.Context, req database.PageRequest) (da
 		sql  string
 		args []any
 	)
+	// Explicit org_id filter so queries are correct even when the DB role
+	// bypasses RLS (e.g. superuser).
+	const tenantFilter = "org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid"
 	if cur.IsZero() {
-		sql = "SELECT * FROM organization_invitations ORDER BY created_at DESC, id DESC LIMIT $1"
+		sql = "SELECT * FROM organization_invitations WHERE " + tenantFilter + " ORDER BY created_at DESC, id DESC LIMIT $1"
 		args = []any{req.Limit + 1}
 	} else {
-		sql = "SELECT * FROM organization_invitations WHERE (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT $3"
+		sql = "SELECT * FROM organization_invitations WHERE " + tenantFilter + " AND (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT $3"
 		args = []any{cur.CreatedAt, cur.ID, req.Limit + 1}
 	}
 	items, err := database.QueryAll[Invitation](ctx, r.db.Conn(ctx), sql, args...)

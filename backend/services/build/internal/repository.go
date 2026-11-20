@@ -96,7 +96,7 @@ RETURNING created_at, updated_at, version`
 
 func (r *repositoryRepo) GetByID(ctx context.Context, id string) (*GitRepository, error) {
 	repo, err := database.QueryOne[GitRepository](ctx, r.db.Conn(ctx),
-		"SELECT * FROM git_repositories WHERE id = $1", id)
+		"SELECT * FROM git_repositories WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +156,7 @@ WHERE id = $6 AND version = $7`
 }
 
 func (r *repositoryRepo) Delete(ctx context.Context, id string) error {
-	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM git_repositories WHERE id = $1", id)
+	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM git_repositories WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return database.MapError(err)
 	}
@@ -222,7 +222,7 @@ RETURNING queued_at, created_at, updated_at, version`
 
 func (r *buildRepo) GetByID(ctx context.Context, id string) (*Build, error) {
 	b, err := database.QueryOne[Build](ctx, r.db.Conn(ctx),
-		"SELECT * FROM builds WHERE id = $1", id)
+		"SELECT * FROM builds WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}
@@ -239,11 +239,12 @@ func (r *buildRepo) List(ctx context.Context, req database.PageRequest) (databas
 	var sql string
 	var args []any
 
+	const tenantFilter = "org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid"
 	if cur.IsZero() {
-		sql = "SELECT * FROM builds ORDER BY created_at DESC, id DESC LIMIT $1"
+		sql = "SELECT * FROM builds WHERE " + tenantFilter + " ORDER BY created_at DESC, id DESC LIMIT $1"
 		args = []any{req.Limit + 1}
 	} else {
-		sql = "SELECT * FROM builds WHERE (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT $3"
+		sql = "SELECT * FROM builds WHERE " + tenantFilter + " AND (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT $3"
 		args = []any{cur.CreatedAt, cur.ID, req.Limit + 1}
 	}
 

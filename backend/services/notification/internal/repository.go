@@ -111,7 +111,7 @@ RETURNING created_at, updated_at`
 
 func (r *channelRepo) GetByID(ctx context.Context, id string) (*NotificationChannel, error) {
 	c, err := database.QueryOne[NotificationChannel](ctx, r.db.Conn(ctx),
-		"SELECT * FROM notification_channels WHERE id = $1", id)
+		"SELECT * FROM notification_channels WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +120,7 @@ func (r *channelRepo) GetByID(ctx context.Context, id string) (*NotificationChan
 
 func (r *channelRepo) GetByName(ctx context.Context, name string) (*NotificationChannel, error) {
 	c, err := database.QueryOne[NotificationChannel](ctx, r.db.Conn(ctx),
-		"SELECT * FROM notification_channels WHERE name = $1", name)
+		"SELECT * FROM notification_channels WHERE name = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", name)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +155,7 @@ WHERE id = $6`
 }
 
 func (r *channelRepo) Delete(ctx context.Context, id string) error {
-	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM notification_channels WHERE id = $1", id)
+	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM notification_channels WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return database.MapError(err)
 	}
@@ -193,7 +193,7 @@ RETURNING created_at, updated_at`
 
 func (r *templateRepo) GetByID(ctx context.Context, id string) (*NotificationTemplate, error) {
 	t, err := database.QueryOne[NotificationTemplate](ctx, r.db.Conn(ctx),
-		"SELECT * FROM notification_templates WHERE id = $1", id)
+		"SELECT * FROM notification_templates WHERE id = $1 AND (org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid OR org_id IS NULL)", id)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +242,7 @@ WHERE id = $8`
 }
 
 func (r *templateRepo) Delete(ctx context.Context, id string) error {
-	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM notification_templates WHERE id = $1", id)
+	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM notification_templates WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return database.MapError(err)
 	}
@@ -302,7 +302,7 @@ func (r *preferenceRepo) ListByUser(ctx context.Context, orgID, userID string) (
 }
 
 func (r *preferenceRepo) Delete(ctx context.Context, id string) error {
-	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM notification_preferences WHERE id = $1", id)
+	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM notification_preferences WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return database.MapError(err)
 	}
@@ -346,7 +346,7 @@ RETURNING created_at`
 
 func (r *notificationRepo) GetByID(ctx context.Context, id string) (*Notification, error) {
 	n, err := database.QueryOne[Notification](ctx, r.db.Conn(ctx),
-		"SELECT * FROM notifications WHERE id = $1", id)
+		"SELECT * FROM notifications WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}
@@ -497,7 +497,7 @@ RETURNING created_at`
 
 func (r *dlqRepo) GetByID(ctx context.Context, id string) (*NotificationDLQ, error) {
 	d, err := database.QueryOne[NotificationDLQ](ctx, r.db.Conn(ctx),
-		"SELECT * FROM notification_dlq WHERE id = $1", id)
+		"SELECT * FROM notification_dlq WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}
@@ -579,7 +579,7 @@ RETURNING created_at, updated_at`
 
 func (r *webhookRepo) GetByID(ctx context.Context, id string) (*WebhookSubscription, error) {
 	w, err := database.QueryOne[WebhookSubscription](ctx, r.db.Conn(ctx),
-		"SELECT * FROM webhook_subscriptions WHERE id = $1", id)
+		"SELECT * FROM webhook_subscriptions WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return nil, err
 	}
@@ -630,7 +630,7 @@ func (r *webhookRepo) IncrementStats(ctx context.Context, id string, success boo
 }
 
 func (r *webhookRepo) Delete(ctx context.Context, id string) error {
-	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM webhook_subscriptions WHERE id = $1", id)
+	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM webhook_subscriptions WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
 	if err != nil {
 		return database.MapError(err)
 	}

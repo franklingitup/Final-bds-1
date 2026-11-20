@@ -383,7 +383,8 @@ func (s *Service) Refresh(ctx context.Context, req RefreshRequest, meta RequestM
 		}
 		return s.enqueue(ctx, EventTokenRotated, systemOrg, tokenRotatedPayload{
 			UserID: user.ID, SessionID: newSessionID, ReplacedSessionID: session.ID,
-		}, events.WithActor(events.Actor{Type: "user", ID: user.ID}))
+		}, events.WithActor(events.Actor{Type: "user", ID: user.ID}),
+			events.WithResource(events.Resource{Type: "user", ID: user.ID}))
 	})
 	if err != nil {
 		return nil, err

@@ -294,14 +294,54 @@ func (b *MultiBuilder) cloneRepository(ctx context.Context, job *build.BuildJob)
 	return workDir, nil
 }
 
-// injectTokenIntoURL adds token authentication to an HTTPS Git URL.
-// Transforms: https://github.com/owner/repo.git -> https://x-access-token:TOKEN@github.com/owner/repo.git
+// sshURLToHTTPS converts an SSH-form git URL to its HTTPS equivalent.
+//
+//	git@github.com:owner/repo.git  →  https://github.com/owner/repo.git
+//
+// This is a pure URL rewrite with no credentials embedded. It is used by
+// both the Docker-daemon clone path (injectTokenIntoURL) and the Kaniko
+// job-spec builder (buildKanikoJobSpec) so the conversion logic lives in
+// exactly one place.
+func sshURLToHTTPS(gitURL string) (string, error) {
+	// git@HOST:PATH  →  https://HOST/PATH
+	withoutPrefix := strings.TrimPrefix(gitURL, "git@")
+	colonIdx := strings.IndexByte(withoutPrefix, ':')
+	if colonIdx < 0 {
+		return "", fmt.Errorf("unrecognised SSH git URL format: %q", gitURL)
+	}
+	return "https://" + withoutPrefix[:colonIdx] + "/" + withoutPrefix[colonIdx+1:], nil
+}
+
+// injectTokenIntoURL adds token authentication to a Git URL.
+//
+// For HTTPS URLs it embeds the token directly:
+//
+//	https://github.com/owner/repo.git
+//	→ https://x-access-token:TOKEN@github.com/owner/repo.git
+//
+// For SSH URLs (git@github.com:owner/repo.git) it converts to HTTPS first.
+// PAT / OAuth tokens are HTTPS credentials; using them with an SSH remote is
+// always incorrect. When the caller has a token and the stored URL happens to
+// be in SSH form (a common mistake when pasting GitHub clone URLs), silently
+// converting to HTTPS produces the correct behaviour instead of falling back
+// to unauthenticated SSH (which will fail in CI/build environments with no
+// SSH key).
 func injectTokenIntoURL(gitURL, token string) (string, error) {
-	if !strings.HasPrefix(gitURL, "https://") {
-		return gitURL, nil // Only modify HTTPS URLs
+	// SSH form: convert to HTTPS first (shared helper used by Kaniko path too).
+	if strings.HasPrefix(gitURL, "git@") {
+		var err error
+		gitURL, err = sshURLToHTTPS(gitURL)
+		if err != nil {
+			return "", err
+		}
 	}
 
-	// Parse and reconstruct with token
+	if !strings.HasPrefix(gitURL, "https://") {
+		// Not HTTPS and not SSH — leave untouched (e.g. file://, http://).
+		return gitURL, nil
+	}
+
+	// Embed the token: https://HOST/PATH  →  https://x-access-token:TOKEN@HOST/PATH
 	urlWithoutScheme := strings.TrimPrefix(gitURL, "https://")
 	return fmt.Sprintf("https://x-access-token:%s@%s", token, urlWithoutScheme), nil
 }
