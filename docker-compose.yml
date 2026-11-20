@@ -15,6 +15,10 @@ services:
       - "5434:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      # Provisions the platform_app application role (NOSUPERUSER NOBYPASSRLS)
+      # on first container start. Services connect as platform_app; migrations
+      # continue to run as the platform superuser.
+      - ./backend/dev/create_app_role.sql:/docker-entrypoint-initdb.d/01_create_app_role.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U platform"]
       interval: 5s
