@@ -1,7 +1,12 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { environmentsApi } from "@/lib/api";
 import { ApiClientError } from "@/lib/api/client";
-import type { CreateEnvironmentRequest, UpdateEnvironmentRequest } from "@/types/api";
+import type {
+  CreateEnvironmentRequest,
+  UpdateEnvironmentRequest,
+  RequestPromotionRequest,
+  RejectPromotionRequest,
+} from "@/types/api";
 import { toast } from "@/hooks/use-toast";
 
 // ---------------------------------------------------------------------------
@@ -13,6 +18,11 @@ const envKeys = {
     ["organizations", orgId, "applications", appId, "environments"] as const,
   detail: (orgId: string, envId: string) =>
     ["organizations", orgId, "environments", envId] as const,
+};
+
+const promoKeys = {
+  list: (orgId: string, appId: string) =>
+    ["organizations", orgId, "applications", appId, "promotions"] as const,
 };
 
 // ---------------------------------------------------------------------------
@@ -103,6 +113,76 @@ export function useDeleteEnvironment(orgId: string, appId: string) {
         description: isRestrictError
           ? "This environment has pending promotions referencing it. Cancel all pending promotions for this environment before deleting it."
           : error.message,
+        variant: "destructive",
+      });
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Promotion hooks
+// ---------------------------------------------------------------------------
+
+export function usePromotions(orgId: string, appId: string) {
+  return useQuery({
+    queryKey: promoKeys.list(orgId, appId),
+    queryFn: () => environmentsApi.listPromotions(orgId, appId),
+    enabled: !!orgId && !!appId,
+  });
+}
+
+export function useRequestPromotion(orgId: string, appId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (data: RequestPromotionRequest) =>
+      environmentsApi.requestPromotion(orgId, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: promoKeys.list(orgId, appId) });
+      toast({ title: "Promotion requested" });
+    },
+    onError: (error: Error) => {
+      toast({
+        title: "Failed to request promotion",
+        description: error.message,
+        variant: "destructive",
+      });
+    },
+  });
+}
+
+export function useApprovePromotion(orgId: string, appId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (promotionId: string) =>
+      environmentsApi.approvePromotion(orgId, promotionId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: promoKeys.list(orgId, appId) });
+      queryClient.invalidateQueries({ queryKey: ["organizations", orgId, "deployments"] });
+      toast({ title: "Promotion approved — deployment created" });
+    },
+    onError: (error: Error) => {
+      toast({
+        title: "Failed to approve promotion",
+        description: error.message,
+        variant: "destructive",
+      });
+    },
+  });
+}
+
+export function useRejectPromotion(orgId: string, appId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ promotionId, data }: { promotionId: string; data: RejectPromotionRequest }) =>
+      environmentsApi.rejectPromotion(orgId, promotionId, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: promoKeys.list(orgId, appId) });
+      toast({ title: "Promotion rejected" });
+    },
+    onError: (error: Error) => {
+      toast({
+        title: "Failed to reject promotion",
+        description: error.message,
         variant: "destructive",
       });
     },

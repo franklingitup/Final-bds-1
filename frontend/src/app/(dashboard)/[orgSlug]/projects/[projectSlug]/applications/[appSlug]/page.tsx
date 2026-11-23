@@ -13,6 +13,10 @@ import {
   AlertTriangle,
   Box,
   PackageCheck,
+  ArrowRight,
+  CheckCircle,
+  XCircle,
+  Clock,
 } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -54,12 +58,17 @@ import {
   useCreateEnvironment,
   useUpdateEnvironment,
   useDeleteEnvironment,
+  usePromotions,
+  useRequestPromotion,
+  useApprovePromotion,
+  useRejectPromotion,
 } from "@/hooks/use-environments";
 import { useOrganization } from "@/providers/organization-provider";
 import { deploymentsApi } from "@/lib/api";
 import type {
   Environment,
   Deployment,
+  PromotionRequest,
   CreateEnvironmentRequest,
   UpdateEnvironmentRequest,
   Cluster,
@@ -384,6 +393,133 @@ function EditEnvironmentDialog({
 }
 
 // ---------------------------------------------------------------------------
+// Promote Environment Dialog
+// ---------------------------------------------------------------------------
+
+interface PromoteDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  orgId: string;
+  fromEnv: Environment;
+  currentDeployment: Deployment;
+  allEnvironments: Environment[];
+  appId: string;
+}
+
+function PromoteEnvironmentDialog({
+  open,
+  onOpenChange,
+  orgId,
+  fromEnv,
+  currentDeployment,
+  allEnvironments,
+  appId,
+}: PromoteDialogProps) {
+  const [toEnvId, setToEnvId] = React.useState("");
+
+  // Fetch releases for the current deployment to get the latest release ID
+  const { data: releasesPage, isLoading: isLoadingReleases } = useQuery({
+    queryKey: ["organizations", orgId, "deployments", currentDeployment.id, "releases"],
+    queryFn: () => deploymentsApi.listReleases(orgId, currentDeployment.id, { limit: 10 }),
+    enabled: open,
+  });
+
+  const latestRelease = React.useMemo(() => {
+    const items = releasesPage?.items ?? [];
+    return items
+      .filter((r) => r.status === "succeeded" || r.status === "deploying" || r.status === "pending")
+      .sort((a, b) => b.revision - a.revision)[0];
+  }, [releasesPage]);
+
+  const targetEnvs = allEnvironments.filter((e) => e.id !== fromEnv.id);
+  const requestPromotion = useRequestPromotion(orgId, appId);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!toEnvId || !latestRelease) return;
+    await requestPromotion.mutateAsync(
+      {
+        releaseId: latestRelease.id,
+        fromEnvironmentId: fromEnv.id,
+        toEnvironmentId: toEnvId,
+      },
+      {
+        onSuccess: () => {
+          setToEnvId("");
+          onOpenChange(false);
+        },
+      }
+    );
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => { if (!v) setToEnvId(""); onOpenChange(v); }}>
+      <DialogContent className="sm:max-w-[440px]">
+        <DialogHeader>
+          <DialogTitle>Promote Release</DialogTitle>
+          <DialogDescription>
+            Create a promotion request to deploy the current release from{" "}
+            <strong>{fromEnv.name}</strong> to another environment.
+          </DialogDescription>
+        </DialogHeader>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          {isLoadingReleases ? (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Loading releases…
+            </div>
+          ) : latestRelease ? (
+            <div className="rounded-md bg-muted/50 p-3 text-sm space-y-1">
+              <p className="font-medium">Release to promote</p>
+              <p className="font-mono text-xs text-muted-foreground truncate">
+                rev {latestRelease.revision} — {latestRelease.image}
+              </p>
+            </div>
+          ) : (
+            <p className="text-sm text-destructive">
+              No succeeded releases found for this deployment. Run a deployment
+              first.
+            </p>
+          )}
+
+          <div className="space-y-2">
+            <Label htmlFor="to-env">Target Environment</Label>
+            <Select value={toEnvId} onValueChange={setToEnvId}>
+              <SelectTrigger id="to-env">
+                <SelectValue placeholder="Select environment…" />
+              </SelectTrigger>
+              <SelectContent>
+                {targetEnvs.map((e) => (
+                  <SelectItem key={e.id} value={e.id}>
+                    {e.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              disabled={!toEnvId || !latestRelease || requestPromotion.isPending}
+            >
+              {requestPromotion.isPending && (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              )}
+              Request Promotion
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Environment Card
 // ---------------------------------------------------------------------------
 
@@ -392,6 +528,7 @@ interface EnvironmentCardProps {
   clusterMap: Map<string, Cluster>;
   currentDeployment: Deployment | undefined;
   onEdit: (env: Environment) => void;
+  onPromote: (env: Environment) => void;
   deleteMutation: ReturnType<typeof useDeleteEnvironment>;
 }
 
@@ -400,6 +537,7 @@ function EnvironmentCard({
   clusterMap,
   currentDeployment,
   onEdit,
+  onPromote,
   deleteMutation,
 }: EnvironmentCardProps) {
   const cluster = clusterMap.get(env.clusterId);
@@ -491,6 +629,21 @@ function EnvironmentCard({
           <div className="flex items-center gap-2 rounded-md border border-dashed px-3 py-2 text-sm text-muted-foreground">
             <Box className="h-4 w-4 shrink-0" />
             No deployment yet
+          </div>
+        )}
+
+        {/* Promote button — only shown when this env has an active deployment */}
+        {currentDeployment && (
+          <div className="mt-3 pt-3 border-t">
+            <Button
+              variant="outline"
+              size="sm"
+              className="w-full"
+              onClick={() => onPromote(env)}
+            >
+              <ArrowRight className="mr-2 h-3.5 w-3.5" />
+              Promote to Next Environment
+            </Button>
           </div>
         )}
       </CardContent>
@@ -602,10 +755,20 @@ export default function ApplicationDetailPage() {
   }, [deploymentsPage]);
 
   // --------------------------------------------------
+  // Promotions
+  // --------------------------------------------------
+  const { data: promotionsPage } = usePromotions(orgId, appId);
+  const approveMutation = useApprovePromotion(orgId, appId);
+  const rejectMutation = useRejectPromotion(orgId, appId);
+
+  // --------------------------------------------------
   // Dialog state
   // --------------------------------------------------
   const [createOpen, setCreateOpen] = React.useState(false);
   const [editingEnv, setEditingEnv] = React.useState<Environment | null>(null);
+  const [promotingFromEnv, setPromotingFromEnv] = React.useState<Environment | null>(null);
+  const [rejectingPromoId, setRejectingPromoId] = React.useState<string | null>(null);
+  const [rejectReason, setRejectReason] = React.useState("");
 
   const deleteMutation = useDeleteEnvironment(orgId, appId);
 
@@ -691,12 +854,112 @@ export default function ApplicationDetailPage() {
                 clusterMap={clusterMap}
                 currentDeployment={deploymentByEnvId.get(env.id)}
                 onEdit={setEditingEnv}
+                onPromote={setPromotingFromEnv}
                 deleteMutation={deleteMutation}
               />
             ))}
           </div>
         )}
       </div>
+
+      {/* Pending Promotions section */}
+      {(promotionsPage?.items ?? []).length > 0 && (
+        <div className="space-y-4">
+          <div>
+            <h2 className="text-lg font-semibold">Promotions</h2>
+            <p className="text-sm text-muted-foreground">
+              Pending promotion requests require approval before they are applied.
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            {(promotionsPage?.items ?? []).map((promo) => {
+              const fromEnvName =
+                environments?.find((e) => e.id === promo.fromEnvironmentId)?.name ??
+                promo.fromEnvironmentId.slice(0, 8);
+              const toEnvName =
+                environments?.find((e) => e.id === promo.toEnvironmentId)?.name ??
+                promo.toEnvironmentId.slice(0, 8);
+
+              return (
+                <Card key={promo.id}>
+                  <CardContent className="pt-4 pb-3">
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="flex items-center gap-3 min-w-0">
+                        {promo.status === "pending" && (
+                          <Clock className="h-4 w-4 text-yellow-500 shrink-0" />
+                        )}
+                        {promo.status === "applied" && (
+                          <CheckCircle className="h-4 w-4 text-green-600 shrink-0" />
+                        )}
+                        {promo.status === "rejected" && (
+                          <XCircle className="h-4 w-4 text-destructive shrink-0" />
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium flex items-center gap-1">
+                            <span className="font-mono">{fromEnvName}</span>
+                            <ArrowRight className="h-3.5 w-3.5" />
+                            <span className="font-mono">{toEnvName}</span>
+                            <Badge
+                              variant={
+                                promo.status === "applied"
+                                  ? "default"
+                                  : promo.status === "rejected"
+                                  ? "destructive"
+                                  : "secondary"
+                              }
+                              className="ml-2 capitalize text-xs"
+                            >
+                              {promo.status}
+                            </Badge>
+                          </p>
+                          <p className="text-xs text-muted-foreground font-mono mt-0.5 truncate">
+                            release {promo.releaseId.slice(0, 8)}
+                            {promo.rejectionReason && (
+                              <span className="ml-2 text-destructive">
+                                Reason: {promo.rejectionReason}
+                              </span>
+                            )}
+                          </p>
+                        </div>
+                      </div>
+
+                      {promo.status === "pending" && (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Button
+                            size="sm"
+                            onClick={() => approveMutation.mutate(promo.id)}
+                            disabled={approveMutation.isPending}
+                          >
+                            {approveMutation.isPending ? (
+                              <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <CheckCircle className="mr-1 h-3.5 w-3.5" />
+                            )}
+                            Approve
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="text-destructive"
+                            onClick={() => {
+                              setRejectingPromoId(promo.id);
+                              setRejectReason("");
+                            }}
+                          >
+                            <XCircle className="mr-1 h-3.5 w-3.5" />
+                            Reject
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Dialogs */}
       {application && (
@@ -718,6 +981,71 @@ export default function ApplicationDetailPage() {
             orgId={orgId}
             appId={appId}
           />
+
+          {/* Promote dialog */}
+          {promotingFromEnv && deploymentByEnvId.get(promotingFromEnv.id) && (
+            <PromoteEnvironmentDialog
+              open={!!promotingFromEnv}
+              onOpenChange={(v) => { if (!v) setPromotingFromEnv(null); }}
+              orgId={orgId}
+              fromEnv={promotingFromEnv}
+              currentDeployment={deploymentByEnvId.get(promotingFromEnv.id)!}
+              allEnvironments={environments ?? []}
+              appId={appId}
+            />
+          )}
+
+          {/* Reject promotion dialog */}
+          <Dialog
+            open={!!rejectingPromoId}
+            onOpenChange={(v) => { if (!v) { setRejectingPromoId(null); setRejectReason(""); } }}
+          >
+            <DialogContent className="sm:max-w-[400px]">
+              <DialogHeader>
+                <DialogTitle>Reject Promotion</DialogTitle>
+                <DialogDescription>
+                  Provide an optional reason for rejecting this promotion request.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="space-y-2">
+                <Label htmlFor="reject-reason">Reason (optional)</Label>
+                <Input
+                  id="reject-reason"
+                  placeholder="e.g. Tests failed in staging"
+                  value={rejectReason}
+                  onChange={(e) => setRejectReason(e.target.value)}
+                  autoFocus
+                />
+              </div>
+              <DialogFooter>
+                <Button
+                  variant="outline"
+                  onClick={() => { setRejectingPromoId(null); setRejectReason(""); }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  variant="destructive"
+                  disabled={rejectMutation.isPending}
+                  onClick={() => {
+                    if (!rejectingPromoId) return;
+                    rejectMutation.mutate(
+                      { promotionId: rejectingPromoId, data: { reason: rejectReason || undefined } },
+                      {
+                        onSuccess: () => {
+                          setRejectingPromoId(null);
+                          setRejectReason("");
+                        },
+                      }
+                    );
+                  }}
+                >
+                  {rejectMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  Reject Promotion
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
         </>
       )}
     </div>
