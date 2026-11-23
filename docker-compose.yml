@@ -62,6 +62,19 @@ services:
     volumes:
       - minio-data:/data
 
+  # Local OCI registry for deploy-from-source builds in local dev.
+  # Kaniko pushes images here; the kind cluster (if used) must be configured
+  # to trust this insecure registry — see docs/local-registry.md.
+  # Set BUILD_TARGET_REGISTRY=localhost:5000 in .env to point the build service here.
+  registry:
+    image: registry:2
+    ports:
+      - "5000:5000"
+    volumes:
+      - registry-data:/var/lib/registry
+    environment:
+      REGISTRY_STORAGE_DELETE_ENABLED: "true"
+
   prometheus:
     image: prom/prometheus:latest
     ports:
@@ -94,3 +107,4 @@ volumes:
   postgres-data:
   minio-data:
   nats-data:
+  registry-data:
