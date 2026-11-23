@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useParams } from "next/navigation";
-import { RefreshCw, RotateCcw, Activity, History, Settings, FileText, BarChart3, Loader2, Globe, Plus, Copy, Check, ShieldCheck, Trash2, AlertCircle } from "lucide-react";
+import { RefreshCw, RotateCcw, Activity, History, Settings, FileText, BarChart3, Loader2, Globe, Plus, Copy, Check, ShieldCheck, Trash2, AlertCircle, Pencil } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -23,7 +23,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { useDeployment, useReleases, useRollback, useRetryBuild } from "@/hooks/use-deployments";
+import { useDeployment, useReleases, useRollback, useRetryBuild, useUpdateDeployment } from "@/hooks/use-deployments";
 import { useOrganization } from "@/providers/organization-provider";
 import { formatDate, formatRelativeTime } from "@/lib/utils";
 import { observabilityApi, type LogsResponse, type ResourceMetrics } from "@/lib/api/observability";
@@ -103,6 +103,18 @@ export default function DeploymentDetailPage() {
   const { data: releases } = useReleases(orgId, deploymentId);
   const rollback = useRollback(orgId, deploymentId);
   const retryBuild = useRetryBuild(orgId, deploymentId);
+  const updateDeployment = useUpdateDeployment(orgId, deploymentId);
+
+  // Edit resources state
+  const [editingResources, setEditingResources] = React.useState(false);
+  const [editForm, setEditForm] = React.useState({
+    cpuRequest: "",
+    cpuLimit: "",
+    memoryRequest: "",
+    memoryLimit: "",
+    port: "",
+    replicas: "",
+  });
   
   // State for active tab to enable lazy loading of observability data
   const [activeTab, setActiveTab] = React.useState("releases");
@@ -668,36 +680,153 @@ export default function DeploymentDetailPage() {
 
         <TabsContent value="config" className="space-y-4">
           <Card>
-            <CardHeader>
+            <CardHeader className="flex flex-row items-center justify-between space-y-0">
               <CardTitle>Resource Configuration</CardTitle>
+              {!editingResources && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setEditForm({
+                      cpuRequest: deployment.cpuRequest || "",
+                      cpuLimit: deployment.cpuLimit || "",
+                      memoryRequest: deployment.memoryRequest || "",
+                      memoryLimit: deployment.memoryLimit || "",
+                      port: deployment.port ? String(deployment.port) : "",
+                      replicas: String(deployment.replicas),
+                    });
+                    setEditingResources(true);
+                  }}
+                >
+                  <Pencil className="mr-2 h-4 w-4" />
+                  Edit
+                </Button>
+              )}
             </CardHeader>
             <CardContent>
-              <dl className="grid grid-cols-2 gap-4">
-                <div>
-                  <dt className="text-sm text-muted-foreground">CPU Request</dt>
-                  <dd className="font-mono">{deployment.cpuRequest || "—"}</dd>
-                </div>
-                <div>
-                  <dt className="text-sm text-muted-foreground">CPU Limit</dt>
-                  <dd className="font-mono">{deployment.cpuLimit || "—"}</dd>
-                </div>
-                <div>
-                  <dt className="text-sm text-muted-foreground">Memory Request</dt>
-                  <dd className="font-mono">{deployment.memoryRequest || "—"}</dd>
-                </div>
-                <div>
-                  <dt className="text-sm text-muted-foreground">Memory Limit</dt>
-                  <dd className="font-mono">{deployment.memoryLimit || "—"}</dd>
-                </div>
-                <div>
-                  <dt className="text-sm text-muted-foreground">Port</dt>
-                  <dd className="font-mono">{deployment.port || "—"}</dd>
-                </div>
-                <div>
-                  <dt className="text-sm text-muted-foreground">Replicas</dt>
-                  <dd className="font-mono">{deployment.replicas}</dd>
-                </div>
-              </dl>
+              {editingResources ? (
+                <form
+                  className="space-y-4"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    await updateDeployment.mutateAsync({
+                      cpuRequest: editForm.cpuRequest || undefined,
+                      cpuLimit: editForm.cpuLimit || undefined,
+                      memoryRequest: editForm.memoryRequest || undefined,
+                      memoryLimit: editForm.memoryLimit || undefined,
+                      port: editForm.port ? Number(editForm.port) : undefined,
+                      replicas: editForm.replicas ? Number(editForm.replicas) : undefined,
+                    });
+                    setEditingResources(false);
+                  }}
+                >
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-1">
+                      <Label htmlFor="edit-cpu-request" className="text-sm text-muted-foreground">CPU Request</Label>
+                      <Input
+                        id="edit-cpu-request"
+                        value={editForm.cpuRequest}
+                        onChange={(e) => setEditForm((f) => ({ ...f, cpuRequest: e.target.value }))}
+                        placeholder="100m"
+                        className="font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="edit-cpu-limit" className="text-sm text-muted-foreground">CPU Limit</Label>
+                      <Input
+                        id="edit-cpu-limit"
+                        value={editForm.cpuLimit}
+                        onChange={(e) => setEditForm((f) => ({ ...f, cpuLimit: e.target.value }))}
+                        placeholder="500m"
+                        className="font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="edit-mem-request" className="text-sm text-muted-foreground">Memory Request</Label>
+                      <Input
+                        id="edit-mem-request"
+                        value={editForm.memoryRequest}
+                        onChange={(e) => setEditForm((f) => ({ ...f, memoryRequest: e.target.value }))}
+                        placeholder="128Mi"
+                        className="font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="edit-mem-limit" className="text-sm text-muted-foreground">Memory Limit</Label>
+                      <Input
+                        id="edit-mem-limit"
+                        value={editForm.memoryLimit}
+                        onChange={(e) => setEditForm((f) => ({ ...f, memoryLimit: e.target.value }))}
+                        placeholder="512Mi"
+                        className="font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="edit-port" className="text-sm text-muted-foreground">Port</Label>
+                      <Input
+                        id="edit-port"
+                        type="number"
+                        value={editForm.port}
+                        onChange={(e) => setEditForm((f) => ({ ...f, port: e.target.value }))}
+                        placeholder="80"
+                        className="font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="edit-replicas" className="text-sm text-muted-foreground">Replicas</Label>
+                      <Input
+                        id="edit-replicas"
+                        type="number"
+                        value={editForm.replicas}
+                        onChange={(e) => setEditForm((f) => ({ ...f, replicas: e.target.value }))}
+                        placeholder="1"
+                        className="font-mono"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex gap-2 pt-2">
+                    <Button type="submit" size="sm" loading={updateDeployment.isPending}>
+                      Save Changes
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setEditingResources(false)}
+                      disabled={updateDeployment.isPending}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <dl className="grid grid-cols-2 gap-4">
+                  <div>
+                    <dt className="text-sm text-muted-foreground">CPU Request</dt>
+                    <dd className="font-mono">{deployment.cpuRequest || "—"}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-sm text-muted-foreground">CPU Limit</dt>
+                    <dd className="font-mono">{deployment.cpuLimit || "—"}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-sm text-muted-foreground">Memory Request</dt>
+                    <dd className="font-mono">{deployment.memoryRequest || "—"}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-sm text-muted-foreground">Memory Limit</dt>
+                    <dd className="font-mono">{deployment.memoryLimit || "—"}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-sm text-muted-foreground">Port</dt>
+                    <dd className="font-mono">{deployment.port || "—"}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-sm text-muted-foreground">Replicas</dt>
+                    <dd className="font-mono">{deployment.replicas}</dd>
+                  </div>
+                </dl>
+              )}
             </CardContent>
           </Card>
 

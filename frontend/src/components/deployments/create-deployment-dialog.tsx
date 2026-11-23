@@ -29,39 +29,55 @@ const envVarSchema = z.object({
   value: z.string().min(1),
 });
 
-// Base fields shared by both modes.
-const baseSchema = z.object({
-  projectId: z.string().min(1, "Project is required"),
-  applicationId: z.string().min(1, "Application is required"),
-  clusterId: z.string().min(1, "Cluster is required"),
-  replicas: z.coerce.number().min(1, "At least 1 replica required").max(100),
-  port: z.coerce.number().optional(),
-  cpuRequest: z.string().optional(),
-  cpuLimit: z.string().optional(),
-  memoryRequest: z.string().optional(),
-  memoryLimit: z.string().optional(),
-  envVars: z.array(envVarSchema).default([]),
-  mode: z.enum(["image", "source"]).default("image"),
-});
-
-const createDeploymentSchema = baseSchema.and(
-  z.discriminatedUnion("mode", [
-    z.object({
-      mode: z.literal("image"),
-      image: z.string().min(1, "Image is required"),
-      sourceRepositoryId: z.string().optional(),
-      targetImage: z.string().optional(),
-    }),
-    z.object({
-      mode: z.literal("source"),
-      image: z.string().optional(),
-      // Repository to build from.
-      sourceRepositoryId: z.string().min(1, "Repository is required"),
-      // The image path (registry/name without tag) to push to and deploy from.
-      targetImage: z.string().min(1, "Target image is required"),
-    }),
-  ])
-);
+// Flat schema — no z.and() + z.discriminatedUnion() which causes zodResolver
+// to mishandle z.coerce.number() across the intersection boundary.
+// Mode-specific requirements are enforced via superRefine.
+const createDeploymentSchema = z
+  .object({
+    projectId: z.string().min(1, "Project is required"),
+    applicationId: z.string().min(1, "Application is required"),
+    clusterId: z.string().min(1, "Cluster is required"),
+    mode: z.enum(["image", "source"]).default("image"),
+    // image mode
+    image: z.string().optional(),
+    // source mode
+    sourceRepositoryId: z.string().optional(),
+    targetImage: z.string().optional(),
+    // shared
+    replicas: z.coerce.number().min(1, "At least 1 replica required").max(100),
+    port: z.coerce.number().optional(),
+    cpuRequest: z.string().optional(),
+    cpuLimit: z.string().optional(),
+    memoryRequest: z.string().optional(),
+    memoryLimit: z.string().optional(),
+    envVars: z.array(envVarSchema).default([]),
+  })
+  .superRefine((data, ctx) => {
+    if (data.mode === "image") {
+      if (!data.image || data.image.trim() === "") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Image is required",
+          path: ["image"],
+        });
+      }
+    } else {
+      if (!data.sourceRepositoryId || data.sourceRepositoryId.trim() === "") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Repository is required",
+          path: ["sourceRepositoryId"],
+        });
+      }
+      if (!data.targetImage || data.targetImage.trim() === "") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Target image is required",
+          path: ["targetImage"],
+        });
+      }
+    }
+  });
 
 type CreateDeploymentForm = z.infer<typeof createDeploymentSchema>;
 
@@ -105,23 +121,34 @@ export function CreateDeploymentDialog({
     },
   });
 
-  const { handleSubmit, watch, control, reset, setValue, formState: { isSubmitting } } = methods;
+  const {
+    handleSubmit,
+    watch,
+    control,
+    reset,
+    setValue,
+    formState: { isSubmitting },
+  } = methods;
   const { fields, append, remove } = useFieldArray({ control, name: "envVars" });
 
   const selectedProjectId = watch("projectId");
   const mode = watch("mode");
 
   const { data: apps } = useApplications(orgId, selectedProjectId);
+  // Repositories only load after a project is selected — same as applications.
   const { data: repositories } = useRepositories(orgId, selectedProjectId);
+
+  const repositoryOptions =
+    repositories?.items.map((r) => ({ value: r.id, label: r.name })) ?? [];
 
   const onSubmit = async (data: CreateDeploymentForm) => {
     if (data.mode === "source") {
-      // Source mode: create deployment in awaiting_build, then trigger the first build.
+      // Create deployment in awaiting_build, then trigger the first build.
       const deployment = await createDeployment.mutateAsync({
         applicationId: data.applicationId,
         clusterId: data.clusterId,
-        // image = the target image path (registry/name without tag).
-        // The build consumer will pin to the immutable digest on success.
+        // image = the target registry/name path (without tag).
+        // The build consumer pins to the immutable digest on success.
         image: data.targetImage!,
         replicas: data.replicas,
         port: data.port,
@@ -134,12 +161,14 @@ export function CreateDeploymentDialog({
       });
 
       // Trigger the first build from the repository's default branch.
-      const repo = repositories?.items.find((r) => r.id === data.sourceRepositoryId);
+      const repo = repositories?.items.find(
+        (r) => r.id === data.sourceRepositoryId
+      );
       await createBuild.mutateAsync({
         repositoryId: data.sourceRepositoryId,
         gitRef: repo?.defaultBranch || "main",
         targetImage: data.targetImage!,
-        targetRegistry: "", // registry is embedded in targetImage
+        targetRegistry: "",
         pushToRegistry: true,
       });
 
@@ -147,7 +176,6 @@ export function CreateDeploymentDialog({
       onOpenChange(false);
       router.push(`/${orgSlug}/deployments/${deployment.id}`);
     } else {
-      // Image mode: standard create with initial release.
       const deployment = await createDeployment.mutateAsync({
         applicationId: data.applicationId,
         clusterId: data.clusterId,
@@ -171,9 +199,7 @@ export function CreateDeploymentDialog({
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Create Deployment</DialogTitle>
-          <DialogDescription>
-            Deploy an application to a cluster
-          </DialogDescription>
+          <DialogDescription>Deploy an application to a cluster</DialogDescription>
         </DialogHeader>
         <FormProvider {...methods}>
           <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
@@ -248,12 +274,14 @@ export function CreateDeploymentDialog({
               </div>
             ) : (
               <div className="space-y-4">
+                {/* Target Image + Repository in the same grid as Docker Image + Replicas
+                    so the layout matches image mode: image/target on left, replicas on right */}
                 <div className="grid grid-cols-2 gap-4">
-                  <FormSelect<CreateDeploymentForm>
-                    name="sourceRepositoryId"
-                    label="Repository"
-                    placeholder="Select repository"
-                    options={repositories?.items.map((r) => ({ value: r.id, label: r.name })) || []}
+                  <FormInput<CreateDeploymentForm>
+                    name="targetImage"
+                    label="Target Image"
+                    placeholder="registry.example.com/myorg/myapp"
+                    description="registry/name path (no tag) the build pushes to"
                     required
                   />
                   <FormInput<CreateDeploymentForm>
@@ -263,17 +291,23 @@ export function CreateDeploymentDialog({
                     required
                   />
                 </div>
-                <FormInput<CreateDeploymentForm>
-                  name="targetImage"
-                  label="Target Image"
-                  placeholder="registry.example.com/myorg/myapp"
-                  description="The registry/image path (without tag) to push the built image to"
+                <FormSelect<CreateDeploymentForm>
+                  name="sourceRepositoryId"
+                  label="Repository"
+                  placeholder={
+                    !selectedProjectId
+                      ? "Select a project first"
+                      : repositoryOptions.length === 0
+                      ? "No repositories in this project"
+                      : "Select repository"
+                  }
+                  options={repositoryOptions}
                   required
                 />
                 <p className="text-xs text-muted-foreground">
-                  A build will be triggered immediately after creating the deployment.
-                  The deployment will stay in <strong>Awaiting Build</strong> status until
-                  the first build completes.
+                  A build will be triggered immediately. The deployment stays in{" "}
+                  <strong>Awaiting Build</strong> status until the first build
+                  completes.
                 </p>
               </div>
             )}

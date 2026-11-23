@@ -178,7 +178,7 @@ func (r *promotionRepo) HasPendingForEnvironment(ctx context.Context, envID stri
 SELECT EXISTS (
     SELECT 1 FROM promotion_requests
     WHERE status = 'pending'
-      AND (from_environment_id = $1 OR to_environment_id = $1)
+      AND (from_environment_id = $1::uuid OR to_environment_id = $1::uuid)
 )`
 	var exists bool
 	err := r.db.Conn(ctx).QueryRow(ctx, sql, envID).Scan(&exists)
