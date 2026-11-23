@@ -225,6 +225,19 @@ export interface EnvVar {
   value: string;
 }
 
+export interface HealthProbe {
+  path: string;
+  port?: number;
+  initialDelaySeconds?: number;
+  periodSeconds?: number;
+  failureThreshold?: number;
+}
+
+export interface SecretMount {
+  secretId: string;
+  mountPath: string;
+}
+
 export interface Deployment {
   id: string;
   organizationId: string;
@@ -250,6 +263,22 @@ export interface Deployment {
   sourceBuildId?: string;
   createdAt: string;
   updatedAt: string;
+
+  // Autoscaling (Phase 4.3)
+  autoscalingEnabled?: boolean;
+  minReplicas?: number;
+  maxReplicas?: number;
+  cpuTargetPercent?: number;
+
+  // Health probes (Phase 4.4)
+  livenessProbe?: HealthProbe;
+  readinessProbe?: HealthProbe;
+  startupProbe?: HealthProbe;
+
+  // Secret mounts, custom labels, service account (Phase 4.5)
+  secretMounts?: SecretMount[];
+  customLabels?: Record<string, string>;
+  serviceAccountName?: string;
 }
 
 export interface CreateDeploymentRequest {
@@ -276,6 +305,22 @@ export interface UpdateDeploymentRequest {
   memoryLimit?: string;
   port?: number;
   envVars?: EnvVar[];
+
+  // Autoscaling (Phase 4.3)
+  autoscalingEnabled?: boolean;
+  minReplicas?: number;
+  maxReplicas?: number;
+  cpuTargetPercent?: number;
+
+  // Health probes (Phase 4.4)
+  livenessProbe?: HealthProbe;
+  readinessProbe?: HealthProbe;
+  startupProbe?: HealthProbe;
+
+  // Secret mounts, custom labels, service account (Phase 4.5)
+  secretMounts?: SecretMount[];
+  customLabels?: Record<string, string>;
+  serviceAccountName?: string;
 }
 
 export interface Release {

@@ -361,6 +361,9 @@ func (m *fakeBuildStore) MarkFinished(ctx context.Context, id, status string, e 
 	return nil
 }
 func (m *fakeBuildStore) IncrementRetryCount(ctx context.Context, id string) error { return nil }
+func (m *fakeBuildStore) CountActiveByOrg(ctx context.Context, orgID string) (int, error) {
+	return 0, nil
+}
 
 type fakeArtifactStore struct{ created *build.BuildArtifact }
 

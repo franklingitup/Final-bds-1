@@ -267,16 +267,23 @@ func (r *deploymentRepo) ListByCluster(ctx context.Context, clusterID string, re
 func (r *deploymentRepo) Update(ctx context.Context, d *Deployment) error {
 	const sql = `
 UPDATE deployments
-SET image = $1, replicas = $2, cpu_request = $3, cpu_limit = $4, 
+SET image = $1, replicas = $2, cpu_request = $3, cpu_limit = $4,
     memory_request = $5, memory_limit = $6, port = $7, env_vars = $8,
     desired_replicas = $9, source_build_id = $10,
+    autoscaling_enabled = $11, min_replicas = $12, max_replicas = $13, cpu_target_percent = $14,
+    liveness_probe = $15, readiness_probe = $16, startup_probe = $17,
+    secret_mounts = $18, custom_labels = $19, service_account_name = $20,
     version = version + 1, updated_at = now()
-WHERE id = $11 AND version = $12`
+WHERE id = $21 AND version = $22`
 
 	tag, err := r.db.Conn(ctx).Exec(ctx, sql,
 		d.Image, d.Replicas, d.CPURequest, d.CPULimit,
 		d.MemoryRequest, d.MemoryLimit, d.Port, d.EnvVars,
-		d.Replicas, d.SourceBuildID, d.ID, d.Version)
+		d.Replicas, d.SourceBuildID,
+		d.AutoscalingEnabled, d.MinReplicas, d.MaxReplicas, d.CPUTargetPercent,
+		d.LivenessProbe, d.ReadinessProbe, d.StartupProbe,
+		d.SecretMounts, d.CustomLabels, d.ServiceAccountName,
+		d.ID, d.Version)
 	if err != nil {
 		return database.MapError(err)
 	}

@@ -37,6 +37,9 @@ type BuildStore interface {
 	MarkStarted(ctx context.Context, id string, commit *string) error
 	MarkFinished(ctx context.Context, id, status string, errorMsg *string) error
 	IncrementRetryCount(ctx context.Context, id string) error
+	// CountActiveByOrg returns the number of builds in queued/cloning/building/pushing
+	// status for the given org. Used for per-org queue cap enforcement.
+	CountActiveByOrg(ctx context.Context, orgID string) (int, error)
 }
 
 // BuildLogStore persists build logs.
@@ -346,6 +349,16 @@ func (r *buildRepo) IncrementRetryCount(ctx context.Context, id string) error {
 		return apperrors.NotFound("build not found")
 	}
 	return nil
+}
+
+func (r *buildRepo) CountActiveByOrg(ctx context.Context, orgID string) (int, error) {
+	const sql = `SELECT COUNT(*) FROM builds WHERE org_id = $1 AND status IN ('queued', 'cloning', 'building', 'pushing')`
+	var count int
+	err := r.db.Conn(ctx).QueryRow(ctx, sql, orgID).Scan(&count)
+	if err != nil {
+		return 0, database.MapError(err)
+	}
+	return count, nil
 }
 
 // ----------------------------------------------------------------------------

@@ -114,6 +114,20 @@ export default function DeploymentDetailPage() {
     memoryLimit: "",
     port: "",
     replicas: "",
+    autoscalingEnabled: false,
+    minReplicas: "",
+    maxReplicas: "",
+    cpuTargetPercent: "",
+    // Health probes
+    livenessPath: "",
+    livenessPort: "",
+    readinessPath: "",
+    readinessPort: "",
+    startupPath: "",
+    startupPort: "",
+    startupFailureThreshold: "",
+    // Service account
+    serviceAccountName: "",
   });
   
   // State for active tab to enable lazy loading of observability data
@@ -694,6 +708,18 @@ export default function DeploymentDetailPage() {
                       memoryLimit: deployment.memoryLimit || "",
                       port: deployment.port ? String(deployment.port) : "",
                       replicas: String(deployment.replicas),
+                      autoscalingEnabled: deployment.autoscalingEnabled ?? false,
+                      minReplicas: deployment.minReplicas ? String(deployment.minReplicas) : "",
+                      maxReplicas: deployment.maxReplicas ? String(deployment.maxReplicas) : "",
+                      cpuTargetPercent: deployment.cpuTargetPercent ? String(deployment.cpuTargetPercent) : "",
+                      livenessPath: deployment.livenessProbe?.path ?? "",
+                      livenessPort: deployment.livenessProbe?.port ? String(deployment.livenessProbe.port) : "",
+                      readinessPath: deployment.readinessProbe?.path ?? "",
+                      readinessPort: deployment.readinessProbe?.port ? String(deployment.readinessProbe.port) : "",
+                      startupPath: deployment.startupProbe?.path ?? "",
+                      startupPort: deployment.startupProbe?.port ? String(deployment.startupProbe.port) : "",
+                      startupFailureThreshold: deployment.startupProbe?.failureThreshold ? String(deployment.startupProbe.failureThreshold) : "",
+                      serviceAccountName: deployment.serviceAccountName ?? "",
                     });
                     setEditingResources(true);
                   }}
@@ -709,13 +735,31 @@ export default function DeploymentDetailPage() {
                   className="space-y-4"
                   onSubmit={async (e) => {
                     e.preventDefault();
+                    // Build liveness probe if path is set
+                    const livenessProbe = editForm.livenessPath
+                      ? { path: editForm.livenessPath, port: editForm.livenessPort ? Number(editForm.livenessPort) : undefined }
+                      : undefined;
+                    const readinessProbe = editForm.readinessPath
+                      ? { path: editForm.readinessPath, port: editForm.readinessPort ? Number(editForm.readinessPort) : undefined }
+                      : undefined;
+                    const startupProbe = editForm.startupPath
+                      ? { path: editForm.startupPath, port: editForm.startupPort ? Number(editForm.startupPort) : undefined, failureThreshold: editForm.startupFailureThreshold ? Number(editForm.startupFailureThreshold) : undefined }
+                      : undefined;
                     await updateDeployment.mutateAsync({
                       cpuRequest: editForm.cpuRequest || undefined,
                       cpuLimit: editForm.cpuLimit || undefined,
                       memoryRequest: editForm.memoryRequest || undefined,
                       memoryLimit: editForm.memoryLimit || undefined,
                       port: editForm.port ? Number(editForm.port) : undefined,
-                      replicas: editForm.replicas ? Number(editForm.replicas) : undefined,
+                      replicas: !editForm.autoscalingEnabled && editForm.replicas ? Number(editForm.replicas) : undefined,
+                      autoscalingEnabled: editForm.autoscalingEnabled,
+                      minReplicas: editForm.autoscalingEnabled && editForm.minReplicas ? Number(editForm.minReplicas) : undefined,
+                      maxReplicas: editForm.autoscalingEnabled && editForm.maxReplicas ? Number(editForm.maxReplicas) : undefined,
+                      cpuTargetPercent: editForm.autoscalingEnabled && editForm.cpuTargetPercent ? Number(editForm.cpuTargetPercent) : undefined,
+                      livenessProbe,
+                      readinessProbe,
+                      startupProbe,
+                      serviceAccountName: editForm.serviceAccountName || undefined,
                     });
                     setEditingResources(false);
                   }}
@@ -773,7 +817,9 @@ export default function DeploymentDetailPage() {
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label htmlFor="edit-replicas" className="text-sm text-muted-foreground">Replicas</Label>
+                      <Label htmlFor="edit-replicas" className="text-sm text-muted-foreground">
+                        Replicas {editForm.autoscalingEnabled && <span className="text-xs text-muted-foreground">(ignored when autoscaling)</span>}
+                      </Label>
                       <Input
                         id="edit-replicas"
                         type="number"
@@ -781,9 +827,122 @@ export default function DeploymentDetailPage() {
                         onChange={(e) => setEditForm((f) => ({ ...f, replicas: e.target.value }))}
                         placeholder="1"
                         className="font-mono"
+                        disabled={editForm.autoscalingEnabled}
                       />
                     </div>
                   </div>
+
+                  {/* Autoscaling (Phase 4.3) */}
+                  <div className="border rounded-md p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="text-sm font-medium">Autoscaling (HPA)</p>
+                        <p className="text-xs text-muted-foreground">Automatically scale replicas based on CPU usage</p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={editForm.autoscalingEnabled}
+                        onClick={() => setEditForm((f) => ({ ...f, autoscalingEnabled: !f.autoscalingEnabled }))}
+                        className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none ${editForm.autoscalingEnabled ? "bg-primary" : "bg-muted"}`}
+                      >
+                        <span className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${editForm.autoscalingEnabled ? "translate-x-5" : "translate-x-0.5"}`} />
+                      </button>
+                    </div>
+                    {editForm.autoscalingEnabled && (
+                      <div className="grid grid-cols-3 gap-3">
+                        <div className="space-y-1">
+                          <Label className="text-sm text-muted-foreground">Min Replicas</Label>
+                          <Input
+                            type="number"
+                            value={editForm.minReplicas}
+                            onChange={(e) => setEditForm((f) => ({ ...f, minReplicas: e.target.value }))}
+                            placeholder="1"
+                            className="font-mono"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-sm text-muted-foreground">Max Replicas</Label>
+                          <Input
+                            type="number"
+                            value={editForm.maxReplicas}
+                            onChange={(e) => setEditForm((f) => ({ ...f, maxReplicas: e.target.value }))}
+                            placeholder="10"
+                            className="font-mono"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-sm text-muted-foreground">CPU Target (%)</Label>
+                          <Input
+                            type="number"
+                            value={editForm.cpuTargetPercent}
+                            onChange={(e) => setEditForm((f) => ({ ...f, cpuTargetPercent: e.target.value }))}
+                            placeholder="80"
+                            min="1"
+                            max="100"
+                            className="font-mono"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Health Probes (Phase 4.4) */}
+                  <div className="border rounded-md p-4 space-y-3">
+                    <p className="text-sm font-medium">Health Probes</p>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <Label className="text-sm text-muted-foreground">Liveness Path</Label>
+                        <Input
+                          value={editForm.livenessPath}
+                          onChange={(e) => setEditForm((f) => ({ ...f, livenessPath: e.target.value }))}
+                          placeholder="/healthz"
+                          className="font-mono"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-sm text-muted-foreground">Readiness Path</Label>
+                        <Input
+                          value={editForm.readinessPath}
+                          onChange={(e) => setEditForm((f) => ({ ...f, readinessPath: e.target.value }))}
+                          placeholder="/ready"
+                          className="font-mono"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-sm text-muted-foreground">Startup Path</Label>
+                        <Input
+                          value={editForm.startupPath}
+                          onChange={(e) => setEditForm((f) => ({ ...f, startupPath: e.target.value }))}
+                          placeholder="/startup"
+                          className="font-mono"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-sm text-muted-foreground">Startup Failure Threshold</Label>
+                        <Input
+                          type="number"
+                          value={editForm.startupFailureThreshold}
+                          onChange={(e) => setEditForm((f) => ({ ...f, startupFailureThreshold: e.target.value }))}
+                          placeholder="30"
+                          className="font-mono"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Service Account (Phase 4.5) */}
+                  <div className="space-y-1">
+                    <Label className="text-sm text-muted-foreground">Kubernetes Service Account</Label>
+                    <Input
+                      value={editForm.serviceAccountName}
+                      onChange={(e) => setEditForm((f) => ({ ...f, serviceAccountName: e.target.value }))}
+                      placeholder="default"
+                      className="font-mono"
+                    />
+                    <p className="text-xs text-muted-foreground">Leave blank to use the default service account</p>
+                  </div>
+
                   <div className="flex gap-2 pt-2">
                     <Button type="submit" size="sm" loading={updateDeployment.isPending}>
                       Save Changes
@@ -800,32 +959,61 @@ export default function DeploymentDetailPage() {
                   </div>
                 </form>
               ) : (
-                <dl className="grid grid-cols-2 gap-4">
-                  <div>
-                    <dt className="text-sm text-muted-foreground">CPU Request</dt>
-                    <dd className="font-mono">{deployment.cpuRequest || "—"}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-sm text-muted-foreground">CPU Limit</dt>
-                    <dd className="font-mono">{deployment.cpuLimit || "—"}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-sm text-muted-foreground">Memory Request</dt>
-                    <dd className="font-mono">{deployment.memoryRequest || "—"}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-sm text-muted-foreground">Memory Limit</dt>
-                    <dd className="font-mono">{deployment.memoryLimit || "—"}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-sm text-muted-foreground">Port</dt>
-                    <dd className="font-mono">{deployment.port || "—"}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-sm text-muted-foreground">Replicas</dt>
-                    <dd className="font-mono">{deployment.replicas}</dd>
-                  </div>
-                </dl>
+                <div className="space-y-4">
+                  <dl className="grid grid-cols-2 gap-4">
+                    <div>
+                      <dt className="text-sm text-muted-foreground">CPU Request</dt>
+                      <dd className="font-mono">{deployment.cpuRequest || "—"}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-sm text-muted-foreground">CPU Limit</dt>
+                      <dd className="font-mono">{deployment.cpuLimit || "—"}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-sm text-muted-foreground">Memory Request</dt>
+                      <dd className="font-mono">{deployment.memoryRequest || "—"}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-sm text-muted-foreground">Memory Limit</dt>
+                      <dd className="font-mono">{deployment.memoryLimit || "—"}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-sm text-muted-foreground">Port</dt>
+                      <dd className="font-mono">{deployment.port || "—"}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-sm text-muted-foreground">Replicas</dt>
+                      <dd className="font-mono">
+                        {deployment.autoscalingEnabled
+                          ? `HPA: ${deployment.minReplicas ?? "?"}–${deployment.maxReplicas ?? "?"} (CPU ${deployment.cpuTargetPercent ?? "?"}%)`
+                          : deployment.replicas}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  {/* Probes summary */}
+                  {(deployment.livenessProbe || deployment.readinessProbe || deployment.startupProbe) && (
+                    <div className="border rounded-md p-3 space-y-1">
+                      <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Health Probes</p>
+                      {deployment.livenessProbe && (
+                        <p className="text-sm font-mono">Liveness: {deployment.livenessProbe.path}</p>
+                      )}
+                      {deployment.readinessProbe && (
+                        <p className="text-sm font-mono">Readiness: {deployment.readinessProbe.path}</p>
+                      )}
+                      {deployment.startupProbe && (
+                        <p className="text-sm font-mono">Startup: {deployment.startupProbe.path}</p>
+                      )}
+                    </div>
+                  )}
+
+                  {deployment.serviceAccountName && (
+                    <div>
+                      <dt className="text-sm text-muted-foreground">Service Account</dt>
+                      <dd className="font-mono">{deployment.serviceAccountName}</dd>
+                    </div>
+                  )}
+                </div>
               )}
             </CardContent>
           </Card>

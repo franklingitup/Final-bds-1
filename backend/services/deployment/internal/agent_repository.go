@@ -76,7 +76,17 @@ SELECT DISTINCT ON (d.id)
     d.memory_request AS memory_request,
     d.memory_limit AS memory_limit,
     COALESCE(r.status, d.status) AS status,
-    COALESCE(e.namespace, '') AS namespace
+    COALESCE(e.namespace, '') AS namespace,
+    d.autoscaling_enabled AS autoscaling_enabled,
+    d.min_replicas AS min_replicas,
+    d.max_replicas AS max_replicas,
+    d.cpu_target_percent AS cpu_target_percent,
+    d.liveness_probe AS liveness_probe,
+    d.readiness_probe AS readiness_probe,
+    d.startup_probe AS startup_probe,
+    d.secret_mounts AS secret_mounts,
+    d.custom_labels AS custom_labels,
+    d.service_account_name AS service_account_name
 FROM deployments d
 INNER JOIN applications a ON a.id = d.application_id
 INNER JOIN projects p ON p.id = a.project_id
@@ -115,6 +125,16 @@ ORDER BY d.id, r.revision DESC`
 				&row.MemoryLimit,
 				&row.Status,
 				&row.Namespace,
+				&row.AutoscalingEnabled,
+				&row.MinReplicas,
+				&row.MaxReplicas,
+				&row.CPUTargetPercent,
+				&row.LivenessProbeRaw,
+				&row.ReadinessProbeRaw,
+				&row.StartupProbeRaw,
+				&row.SecretMountsRaw,
+				&row.CustomLabelsRaw,
+				&row.ServiceAccountName,
 			); err != nil {
 				return database.MapError(err)
 			}

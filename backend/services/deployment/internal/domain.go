@@ -78,6 +78,24 @@ type Deployment struct {
 	// SourceBuildID is the ID of the most recent build associated with this
 	// source deployment. Updated by the build consumer on each event.
 	SourceBuildID *string `db:"source_build_id"`
+
+	// Autoscaling (Phase 4.3)
+	AutoscalingEnabled bool    `db:"autoscaling_enabled"`
+	MinReplicas        *int    `db:"min_replicas"`
+	MaxReplicas        *int    `db:"max_replicas"`
+	CPUTargetPercent   *int    `db:"cpu_target_percent"`
+
+	// Health probes (Phase 4.4) — stored as raw JSON (see HealthProbe helper type)
+	LivenessProbe  json.RawMessage `db:"liveness_probe"`
+	ReadinessProbe json.RawMessage `db:"readiness_probe"`
+	StartupProbe   json.RawMessage `db:"startup_probe"`
+
+	// Secret volume mounts (Phase 4.5) — [{secretId, mountPath}]
+	SecretMounts json.RawMessage `db:"secret_mounts"`
+	// Custom labels applied to K8s Deployment + Pod template
+	CustomLabels json.RawMessage `db:"custom_labels"`
+	// Optional Kubernetes ServiceAccount name
+	ServiceAccountName *string `db:"service_account_name"`
 }
 
 // Promotion statuses.
@@ -146,6 +164,22 @@ type EnvVar struct {
 	Value string `json:"value"`
 }
 
+// HealthProbe configures a Kubernetes liveness, readiness, or startup probe.
+// All fields are optional; if omitted the agent applies platform defaults.
+type HealthProbe struct {
+	Path                string `json:"path"`                          // HTTP GET path, e.g. "/healthz"
+	Port                int    `json:"port"`                          // Port to probe (defaults to deployment port)
+	InitialDelaySeconds int    `json:"initialDelaySeconds,omitempty"` // seconds to wait before first probe
+	PeriodSeconds       int    `json:"periodSeconds,omitempty"`       // how often to probe
+	FailureThreshold    int    `json:"failureThreshold,omitempty"`    // consecutive failures before unhealthy
+}
+
+// SecretMount describes a secret to be mounted as a file volume.
+type SecretMount struct {
+	SecretID  string `json:"secretId"`
+	MountPath string `json:"mountPath"` // e.g. "/etc/myapp/secrets"
+}
+
 // ----------------------------------------------------------------------------
 // Request DTOs
 // ----------------------------------------------------------------------------
@@ -196,6 +230,24 @@ type UpdateDeploymentRequest struct {
 	MemoryLimit   *string  `json:"memoryLimit,omitempty"`
 	Port          *int     `json:"port,omitempty"`
 	EnvVars       []EnvVar `json:"envVars,omitempty"`
+
+	// Autoscaling (Phase 4.3) — if AutoscalingEnabled is non-nil, entire block is updated
+	AutoscalingEnabled *bool `json:"autoscalingEnabled,omitempty"`
+	MinReplicas        *int  `json:"minReplicas,omitempty"`
+	MaxReplicas        *int  `json:"maxReplicas,omitempty"`
+	CPUTargetPercent   *int  `json:"cpuTargetPercent,omitempty"`
+
+	// Health probes (Phase 4.4) — nil means "do not change"
+	LivenessProbe  *HealthProbe `json:"livenessProbe,omitempty"`
+	ReadinessProbe *HealthProbe `json:"readinessProbe,omitempty"`
+	StartupProbe   *HealthProbe `json:"startupProbe,omitempty"`
+
+	// Secret mounts (Phase 4.5) — nil means "do not change"; empty slice clears all
+	SecretMounts *[]SecretMount `json:"secretMounts,omitempty"`
+	// Custom K8s labels — nil means "do not change"; empty map clears all
+	CustomLabels *map[string]string `json:"customLabels,omitempty"`
+	// Optional K8s ServiceAccount name
+	ServiceAccountName *string `json:"serviceAccountName,omitempty"`
 }
 
 type RollbackRequest struct {
@@ -288,6 +340,22 @@ type DeploymentView struct {
 	SourceRepositoryID *string   `json:"sourceRepositoryId,omitempty"`
 	SourceBuildID      *string   `json:"sourceBuildId,omitempty"`
 	CreatedAt          time.Time `json:"createdAt"`
+
+	// Autoscaling (Phase 4.3)
+	AutoscalingEnabled bool   `json:"autoscalingEnabled"`
+	MinReplicas        *int   `json:"minReplicas,omitempty"`
+	MaxReplicas        *int   `json:"maxReplicas,omitempty"`
+	CPUTargetPercent   *int   `json:"cpuTargetPercent,omitempty"`
+
+	// Health probes (Phase 4.4)
+	LivenessProbe  *HealthProbe `json:"livenessProbe,omitempty"`
+	ReadinessProbe *HealthProbe `json:"readinessProbe,omitempty"`
+	StartupProbe   *HealthProbe `json:"startupProbe,omitempty"`
+
+	// Secret mounts, custom labels, service account (Phase 4.5)
+	SecretMounts       []SecretMount      `json:"secretMounts,omitempty"`
+	CustomLabels       map[string]string  `json:"customLabels,omitempty"`
+	ServiceAccountName *string            `json:"serviceAccountName,omitempty"`
 }
 
 func deref(s *string) string {
@@ -301,6 +369,35 @@ func toDeploymentView(d *Deployment, currentRevision *int) DeploymentView {
 	var envVars []EnvVar
 	if len(d.EnvVars) > 0 {
 		_ = json.Unmarshal(d.EnvVars, &envVars)
+	}
+
+	var livenessProbe, readinessProbe, startupProbe *HealthProbe
+	if len(d.LivenessProbe) > 0 {
+		var p HealthProbe
+		if _ = json.Unmarshal(d.LivenessProbe, &p); p.Path != "" {
+			livenessProbe = &p
+		}
+	}
+	if len(d.ReadinessProbe) > 0 {
+		var p HealthProbe
+		if _ = json.Unmarshal(d.ReadinessProbe, &p); p.Path != "" {
+			readinessProbe = &p
+		}
+	}
+	if len(d.StartupProbe) > 0 {
+		var p HealthProbe
+		if _ = json.Unmarshal(d.StartupProbe, &p); p.Path != "" {
+			startupProbe = &p
+		}
+	}
+
+	var secretMounts []SecretMount
+	if len(d.SecretMounts) > 0 {
+		_ = json.Unmarshal(d.SecretMounts, &secretMounts)
+	}
+	var customLabels map[string]string
+	if len(d.CustomLabels) > 0 {
+		_ = json.Unmarshal(d.CustomLabels, &customLabels)
 	}
 
 	return DeploymentView{
@@ -324,6 +421,19 @@ func toDeploymentView(d *Deployment, currentRevision *int) DeploymentView {
 		SourceRepositoryID: d.SourceRepositoryID,
 		SourceBuildID:      d.SourceBuildID,
 		CreatedAt:          d.CreatedAt,
+
+		AutoscalingEnabled: d.AutoscalingEnabled,
+		MinReplicas:        d.MinReplicas,
+		MaxReplicas:        d.MaxReplicas,
+		CPUTargetPercent:   d.CPUTargetPercent,
+
+		LivenessProbe:  livenessProbe,
+		ReadinessProbe: readinessProbe,
+		StartupProbe:   startupProbe,
+
+		SecretMounts:       secretMounts,
+		CustomLabels:       customLabels,
+		ServiceAccountName: d.ServiceAccountName,
 	}
 }
 

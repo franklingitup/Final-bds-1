@@ -26,6 +26,22 @@ type DesiredDeployment struct {
 	ResourceRequests *ResourceSpec `json:"resourceRequests,omitempty"`
 	ResourceLimits   *ResourceSpec `json:"resourceLimits,omitempty"`
 
+	// Autoscaling (Phase 4.3)
+	AutoscalingEnabled bool   `json:"autoscalingEnabled"`
+	MinReplicas        *int   `json:"minReplicas,omitempty"`
+	MaxReplicas        *int   `json:"maxReplicas,omitempty"`
+	CPUTargetPercent   *int   `json:"cpuTargetPercent,omitempty"`
+
+	// Health probes (Phase 4.4)
+	LivenessProbe  *HealthProbe `json:"livenessProbe,omitempty"`
+	ReadinessProbe *HealthProbe `json:"readinessProbe,omitempty"`
+	StartupProbe   *HealthProbe `json:"startupProbe,omitempty"`
+
+	// Secret mounts, custom labels, service account (Phase 4.5)
+	SecretMounts       []SecretMount     `json:"secretMounts,omitempty"`
+	CustomLabels       map[string]string `json:"customLabels,omitempty"`
+	ServiceAccountName *string           `json:"serviceAccountName,omitempty"`
+
 	Status string `json:"status"`
 }
 
@@ -65,6 +81,22 @@ type desiredDeploymentRow struct {
 	// deployments, or "" for unbound (legacy) deployments.
 	// COALESCE(e.namespace, '') in the SQL guarantees this is never NULL.
 	Namespace string `db:"namespace"`
+
+	// Autoscaling (Phase 4.3)
+	AutoscalingEnabled bool    `db:"autoscaling_enabled"`
+	MinReplicas        *int    `db:"min_replicas"`
+	MaxReplicas        *int    `db:"max_replicas"`
+	CPUTargetPercent   *int    `db:"cpu_target_percent"`
+
+	// Health probes (Phase 4.4)
+	LivenessProbeRaw  []byte `db:"liveness_probe"`
+	ReadinessProbeRaw []byte `db:"readiness_probe"`
+	StartupProbeRaw   []byte `db:"startup_probe"`
+
+	// Secret mounts / labels / service account (Phase 4.5)
+	SecretMountsRaw    []byte  `db:"secret_mounts"`
+	CustomLabelsRaw    []byte  `db:"custom_labels"`
+	ServiceAccountName *string `db:"service_account_name"`
 }
 
 // toDesiredDeployment converts a database row to the agent DTO.
@@ -112,6 +144,49 @@ func (r *desiredDeploymentRow) toDesiredDeployment(namespace string) DesiredDepl
 		}
 		if r.MemoryLimit != nil {
 			dd.ResourceLimits.Memory = *r.MemoryLimit
+		}
+	}
+
+	// Autoscaling.
+	dd.AutoscalingEnabled = r.AutoscalingEnabled
+	dd.MinReplicas = r.MinReplicas
+	dd.MaxReplicas = r.MaxReplicas
+	dd.CPUTargetPercent = r.CPUTargetPercent
+	dd.ServiceAccountName = r.ServiceAccountName
+
+	// Health probes.
+	if len(r.LivenessProbeRaw) > 0 {
+		var p HealthProbe
+		if _ = json.Unmarshal(r.LivenessProbeRaw, &p); p.Path != "" {
+			dd.LivenessProbe = &p
+		}
+	}
+	if len(r.ReadinessProbeRaw) > 0 {
+		var p HealthProbe
+		if _ = json.Unmarshal(r.ReadinessProbeRaw, &p); p.Path != "" {
+			dd.ReadinessProbe = &p
+		}
+	}
+	if len(r.StartupProbeRaw) > 0 {
+		var p HealthProbe
+		if _ = json.Unmarshal(r.StartupProbeRaw, &p); p.Path != "" {
+			dd.StartupProbe = &p
+		}
+	}
+
+	// Secret mounts.
+	if len(r.SecretMountsRaw) > 0 {
+		var mounts []SecretMount
+		if _ = json.Unmarshal(r.SecretMountsRaw, &mounts); len(mounts) > 0 {
+			dd.SecretMounts = mounts
+		}
+	}
+
+	// Custom labels.
+	if len(r.CustomLabelsRaw) > 0 {
+		var labels map[string]string
+		if _ = json.Unmarshal(r.CustomLabelsRaw, &labels); len(labels) > 0 {
+			dd.CustomLabels = labels
 		}
 	}
 

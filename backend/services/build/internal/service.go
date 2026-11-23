@@ -26,6 +26,8 @@ type Deps struct {
 	Tenant         TenantRunner
 	Logger         *slog.Logger
 	Now            func() time.Time
+	// MaxActiveBuildsPerOrg overrides the default per-org queue cap (0 = use default).
+	MaxActiveBuildsPerOrg int
 }
 
 // Service implements build domain logic.
@@ -41,6 +43,8 @@ type Service struct {
 	authSvc    *authz.AuthorizationService
 	log        *slog.Logger
 	now        func() time.Time
+	// maxActiveBuildsPerOrg is the per-org queue cap (0 = unlimited).
+	maxActiveBuildsPerOrg int
 }
 
 // NewService creates a new build service.
@@ -55,6 +59,10 @@ func NewService(d Deps) *Service {
 	if d.ProjectMembers != nil {
 		authSvc = authSvc.WithProjectMembers(d.ProjectMembers)
 	}
+	maxActive := DefaultMaxActiveBuildsPerOrg
+	if d.MaxActiveBuildsPerOrg > 0 {
+		maxActive = d.MaxActiveBuildsPerOrg
+	}
 	return &Service{
 		repos:      d.Repositories,
 		builds:     d.Builds,
@@ -67,6 +75,7 @@ func NewService(d Deps) *Service {
 		authSvc:    authSvc,
 		log:        d.Logger,
 		now:        d.Now,
+		maxActiveBuildsPerOrg: maxActive,
 	}
 }
 
@@ -323,6 +332,17 @@ func (s *Service) CreateBuild(ctx context.Context, orgID, userID string, req Cre
 	b.CreatedBy = &userID
 
 	err := s.tenant.WithTenant(ctx, orgID, func(ctx context.Context) error {
+		// Enforce per-org queue cap before creating a new build.
+		if s.maxActiveBuildsPerOrg > 0 {
+			count, err := s.builds.CountActiveByOrg(ctx, orgID)
+			if err != nil {
+				return err
+			}
+			if count >= s.maxActiveBuildsPerOrg {
+				return errBuildQueueFull
+			}
+		}
+
 		// If repository ID provided, verify it exists and get git URL
 		if req.RepositoryID != nil {
 			repo, err := s.repos.GetByID(ctx, *req.RepositoryID)

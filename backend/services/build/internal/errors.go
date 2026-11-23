@@ -2,6 +2,11 @@ package build
 
 import apperrors "github.com/bdsplatform/platform/backend/libs/errors"
 
+// DefaultMaxActiveBuildsPerOrg is the default per-org queue cap. Each active
+// build (queued + cloning + building + pushing) counts against this limit. The
+// limit can be overridden via service config. A value of 0 disables the cap.
+const DefaultMaxActiveBuildsPerOrg = 10
+
 var (
 	errInvalidToken        = apperrors.Unauthorized("invalid or expired token")
 	errOrgRequired         = apperrors.Validation("organization ID required")
@@ -18,4 +23,5 @@ var (
 	errNameRequired        = apperrors.Validation("name is required")
 	errURLRequired         = apperrors.Validation("url is required")
 	errRepositoryNameTaken = apperrors.Conflict("repository name already taken in project")
+	errBuildQueueFull      = apperrors.RateLimited("build queue is full for this organization; wait for active builds to complete")
 )

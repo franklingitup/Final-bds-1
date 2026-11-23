@@ -515,6 +515,47 @@ func (s *Service) UpdateDeployment(ctx context.Context, orgID, userID, depID str
 			dep.EnvVars = envVars
 		}
 
+		// Autoscaling (Phase 4.3)
+		if req.AutoscalingEnabled != nil {
+			dep.AutoscalingEnabled = *req.AutoscalingEnabled
+		}
+		if req.MinReplicas != nil {
+			dep.MinReplicas = req.MinReplicas
+		}
+		if req.MaxReplicas != nil {
+			dep.MaxReplicas = req.MaxReplicas
+		}
+		if req.CPUTargetPercent != nil {
+			dep.CPUTargetPercent = req.CPUTargetPercent
+		}
+
+		// Health probes (Phase 4.4)
+		if req.LivenessProbe != nil {
+			b, _ := json.Marshal(req.LivenessProbe)
+			dep.LivenessProbe = b
+		}
+		if req.ReadinessProbe != nil {
+			b, _ := json.Marshal(req.ReadinessProbe)
+			dep.ReadinessProbe = b
+		}
+		if req.StartupProbe != nil {
+			b, _ := json.Marshal(req.StartupProbe)
+			dep.StartupProbe = b
+		}
+
+		// Secret mounts, custom labels, service account (Phase 4.5)
+		if req.SecretMounts != nil {
+			b, _ := json.Marshal(req.SecretMounts)
+			dep.SecretMounts = b
+		}
+		if req.CustomLabels != nil {
+			b, _ := json.Marshal(req.CustomLabels)
+			dep.CustomLabels = b
+		}
+		if req.ServiceAccountName != nil {
+			dep.ServiceAccountName = req.ServiceAccountName
+		}
+
 		if err := s.deps.Update(ctx, dep); err != nil {
 			return err
 		}
@@ -527,14 +568,24 @@ func (s *Service) UpdateDeployment(ctx context.Context, orgID, userID, depID str
 		}
 
 		config, _ := json.Marshal(map[string]any{
-			"image":         dep.Image,
-			"replicas":      dep.Replicas,
-			"cpuRequest":    dep.CPURequest,
-			"cpuLimit":      dep.CPULimit,
-			"memoryRequest": dep.MemoryRequest,
-			"memoryLimit":   dep.MemoryLimit,
-			"port":          dep.Port,
-			"envVars":       json.RawMessage(dep.EnvVars),
+			"image":               dep.Image,
+			"replicas":            dep.Replicas,
+			"cpuRequest":          dep.CPURequest,
+			"cpuLimit":            dep.CPULimit,
+			"memoryRequest":       dep.MemoryRequest,
+			"memoryLimit":         dep.MemoryLimit,
+			"port":                dep.Port,
+			"envVars":             json.RawMessage(dep.EnvVars),
+			"autoscalingEnabled":  dep.AutoscalingEnabled,
+			"minReplicas":         dep.MinReplicas,
+			"maxReplicas":         dep.MaxReplicas,
+			"cpuTargetPercent":    dep.CPUTargetPercent,
+			"livenessProbe":       json.RawMessage(dep.LivenessProbe),
+			"readinessProbe":      json.RawMessage(dep.ReadinessProbe),
+			"startupProbe":        json.RawMessage(dep.StartupProbe),
+			"secretMounts":        json.RawMessage(dep.SecretMounts),
+			"customLabels":        json.RawMessage(dep.CustomLabels),
+			"serviceAccountName":  dep.ServiceAccountName,
 		})
 
 		rel = &Release{

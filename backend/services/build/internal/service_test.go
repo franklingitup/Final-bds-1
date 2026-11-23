@@ -159,6 +159,22 @@ func (m *mockBuildStore) IncrementRetryCount(ctx context.Context, id string) err
 	return errBuildNotFound
 }
 
+func (m *mockBuildStore) CountActiveByOrg(ctx context.Context, orgID string) (int, error) {
+	count := 0
+	activeStatuses := map[string]bool{
+		StatusQueued:   true,
+		StatusCloning:  true,
+		StatusBuilding: true,
+		StatusPushing:  true,
+	}
+	for _, b := range m.builds {
+		if b.OrgID == orgID && activeStatuses[b.Status] {
+			count++
+		}
+	}
+	return count, nil
+}
+
 // mockBuildLogStore implements BuildLogStore for testing.
 type mockBuildLogStore struct {
 	logs map[string][]*BuildLog
