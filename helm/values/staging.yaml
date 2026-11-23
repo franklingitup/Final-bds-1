@@ -1,0 +1,147 @@
+# Environment overrides for staging.
+# Mirrors prod with reduced replica counts and staging-specific overrides.
+# Apply with:
+#   helm upgrade --install control-plane helm/control-plane \
+#     -f helm/values/staging.yaml --namespace bdsplatform-staging
+#
+# REQUIRED secrets in Kubernetes Secret "bdsplatform-runtime-secrets"
+# (identical keys to production — see docs/secret-rotation.md):
+#   REDIS_URL                    — Redis connection string
+#   CERTIFICATE_ENCRYPTION_KEY   — base64 32-byte key (AES-256-GCM for TLS certs)
+#   INTERNAL_API_TOKEN           — shared internal service-to-service token
+#   CONTROL_PLANE_PUBLIC_URL     — public URL reachable from staging clusters
+#   CREDENTIAL_ENCRYPTION_KEY    — base64 32-byte key (AES-256-GCM for cloud creds)
+#   SECRETS_MASTER_KEY           — base64 32-byte key (AES-256-GCM for user secrets)
+#   DATABASE_URL                 — Postgres connection string (staging DB)
+#
+# Verification query (run against staging DB after deploy):
+#   SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user;
+#   -- Expected: rolsuper=false, rolbypassrls=false for the app role (platform_app)
+
+global:
+  environment: staging
+
+gateway:
+  replicaCount: 2
+  env:
+    - name: REDIS_URL
+      valueFrom:
+        secretKeyRef:
+          name: bdsplatform-runtime-secrets
+          key: REDIS_URL
+    # Kubernetes internal DNS — replace "bdsplatform" with your Helm release name
+    - name: AUTH_SERVICE_URL
+      value: "http://bdsplatform-auth:8080"
+    - name: TENANT_SERVICE_URL
+      value: "http://bdsplatform-tenant:8080"
+    - name: PROJECT_SERVICE_URL
+      value: "http://bdsplatform-project:8080"
+    - name: AUDIT_SERVICE_URL
+      value: "http://bdsplatform-audit:8080"
+    - name: CLUSTER_SERVICE_URL
+      value: "http://bdsplatform-cluster:8080"
+    - name: DEPLOYMENT_SERVICE_URL
+      value: "http://bdsplatform-deployment:8080"
+    - name: SECRETS_SERVICE_URL
+      value: "http://bdsplatform-secrets:8080"
+    - name: DOMAIN_SERVICE_URL
+      value: "http://bdsplatform-domain:8080"
+    - name: NOTIFICATION_SERVICE_URL
+      value: "http://bdsplatform-notification:8080"
+    - name: PROVISIONING_SERVICE_URL
+      value: "http://bdsplatform-provisioning:8080"
+    - name: BUILD_SERVICE_URL
+      value: "http://bdsplatform-build:8080"
+    - name: OBSERVABILITY_SERVICE_URL
+      value: "http://bdsplatform-observability:8080"
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+
+auth:
+  replicaCount: 2
+  env:
+    - name: REDIS_URL
+      valueFrom:
+        secretKeyRef:
+          name: bdsplatform-runtime-secrets
+          key: REDIS_URL
+    - name: CERTIFICATE_ENCRYPTION_KEY
+      valueFrom:
+        secretKeyRef:
+          name: bdsplatform-runtime-secrets
+          key: CERTIFICATE_ENCRYPTION_KEY
+    - name: INTERNAL_API_TOKEN
+      valueFrom:
+        secretKeyRef:
+          name: bdsplatform-runtime-secrets
+          key: INTERNAL_API_TOKEN
+    # ACME staging directory — avoids consuming production rate limits
+    - name: ACME_DIRECTORY_URL
+      value: "https://acme-staging-v02.api.letsencrypt.org/directory"
+
+domain:
+  replicaCount: 2
+  env:
+    - name: CERTIFICATE_ENCRYPTION_KEY
+      valueFrom:
+        secretKeyRef:
+          name: bdsplatform-runtime-secrets
+          key: CERTIFICATE_ENCRYPTION_KEY
+
+cluster:
+  replicaCount: 2
+  env:
+    - name: CONTROL_PLANE_PUBLIC_URL
+      valueFrom:
+        secretKeyRef:
+          name: bdsplatform-runtime-secrets
+          key: CONTROL_PLANE_PUBLIC_URL
+    - name: INTERNAL_API_TOKEN
+      valueFrom:
+        secretKeyRef:
+          name: bdsplatform-runtime-secrets
+          key: INTERNAL_API_TOKEN
+
+provisioning:
+  replicaCount: 1
+  env:
+    - name: CREDENTIAL_ENCRYPTION_KEY
+      valueFrom:
+        secretKeyRef:
+          name: bdsplatform-runtime-secrets
+          key: CREDENTIAL_ENCRYPTION_KEY
+    - name: INTERNAL_API_TOKEN
+      valueFrom:
+        secretKeyRef:
+          name: bdsplatform-runtime-secrets
+          key: INTERNAL_API_TOKEN
+
+secrets:
+  replicaCount: 2
+  env:
+    - name: SECRETS_MASTER_KEY
+      valueFrom:
+        secretKeyRef:
+          name: bdsplatform-runtime-secrets
+          key: SECRETS_MASTER_KEY
+
+build:
+  replicaCount: 1
+  env:
+    # Staging OCI registry — set to your staging registry endpoint
+    - name: BUILD_DEFAULT_REGISTRY
+      value: "staging-registry.example.com"
+    # Staging queue cap (smaller than prod)
+    - name: BUILD_MAX_ACTIVE_PER_ORG
+      value: "5"
+
+notification:
+  replicaCount: 1
+
+deployment:
+  replicaCount: 2
+
+observability:
+  replicaCount: 1

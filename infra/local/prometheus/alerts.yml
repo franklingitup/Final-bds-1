@@ -1,0 +1,131 @@
+groups:
+  # -------------------------------------------------------------------------
+  # Platform: Service health
+  # -------------------------------------------------------------------------
+  - name: platform.service_health
+    rules:
+      - alert: ServiceDown
+        expr: up{job="control-plane"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "BDS Platform service is down"
+          description: "Service {{ $labels.instance }} has been unreachable for 2 minutes."
+          runbook: |
+            1. SSH to the host and check: `ps aux | grep server`
+            2. Review service logs: `tail -200 logs/<service>.log`
+            3. Restart with start-platform.ps1 after investigating the root cause.
+
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_requests_total{status=~"5.."}[5m])) by (instance)
+          /
+          sum(rate(http_requests_total[5m])) by (instance)
+          > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High HTTP error rate on {{ $labels.instance }}"
+          description: "More than 5% of requests are returning 5xx errors over the last 5 minutes."
+          runbook: |
+            1. Check service logs for panics or database errors.
+            2. Verify downstream dependencies (Postgres, Redis, NATS) are healthy.
+
+      - alert: HighLatencyP99
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (le, instance)
+          ) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "P99 latency above 2s on {{ $labels.instance }}"
+          description: "99th-percentile request duration is {{ $value }}s, above 2s threshold."
+          runbook: |
+            1. Check for slow database queries: EXPLAIN ANALYZE on recent slow logs.
+            2. Verify connection pool sizes haven't been exhausted.
+
+  # -------------------------------------------------------------------------
+  # Platform: Agent heartbeat
+  # -------------------------------------------------------------------------
+  - name: platform.agent_heartbeat
+    rules:
+      - alert: AgentHeartbeatGap
+        expr: |
+          time() - bds_agent_last_heartbeat_timestamp_seconds > 300
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "BDS agent heartbeat gap detected"
+          description: "Agent {{ $labels.cluster_id }} has not sent a heartbeat in {{ $value | humanizeDuration }}."
+          runbook: |
+            1. SSH into the customer cluster and check: `kubectl logs -n bds-system -l app=bds-agent`
+            2. Verify network connectivity from agent to CONTROL_PLANE_PUBLIC_URL.
+            3. Check if agent pod is in CrashLoopBackOff or Pending state.
+
+  # -------------------------------------------------------------------------
+  # Platform: Build queue backlog
+  # -------------------------------------------------------------------------
+  - name: platform.build_queue
+    rules:
+      - alert: BuildQueueBacklog
+        expr: bds_build_queue_depth > 20
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Build queue backlog is growing"
+          description: "{{ $value }} builds are queued. Workers may be overwhelmed or stalled."
+          runbook: |
+            1. Check build worker logs for errors.
+            2. Verify NATS JetStream health: `nats-cli str report`
+            3. Check Kaniko pod status in the build namespace: `kubectl get pods -n bds-builds`
+
+      - alert: BuildWorkerStaleClaims
+        expr: bds_build_stale_claims_total > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Stale build claims detected"
+          description: "{{ $value }} build queue items have not been heartbeated. Workers may be crashing mid-build."
+          runbook: |
+            1. Check build worker logs for timeout/crash errors.
+            2. Stale claims are automatically reclaimed after the timeout — verify the sweep is running.
+
+  # -------------------------------------------------------------------------
+  # Platform: Disk / Database connections
+  # -------------------------------------------------------------------------
+  - name: platform.resources
+    rules:
+      - alert: PostgresConnectionsHigh
+        expr: |
+          pg_stat_activity_count{datname="platform"}
+          / pg_settings_max_connections{} > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Postgres connection pool near limit"
+          description: "Using {{ $value | humanizePercentage }} of available Postgres connections."
+          runbook: |
+            1. Check which services have the most connections: SELECT client_addr, count(*) FROM pg_stat_activity GROUP BY 1 ORDER BY 2 DESC LIMIT 20;
+            2. Consider reducing max pool sizes in service configs or deploying a PgBouncer sidecar.
+
+      - alert: DiskSpaceLow
+        expr: |
+          (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) < 0.1
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Disk space critically low on {{ $labels.instance }}"
+          description: "Less than 10% disk space remaining on /."
+          runbook: |
+            1. Run `df -h` to identify large directories.
+            2. Clean up old build artifacts and Docker images: `docker system prune -f`
+            3. Consider expanding the volume or migrating large data to object storage.
