@@ -31,6 +31,7 @@ crash.log
 dist/
 coverage/
 *.log
+logs/
 
 # Editor / OS
 .DS_Store

@@ -26,6 +26,9 @@ type Deps struct {
 	Prometheus    *PrometheusClient
 	Loki          *LokiClient
 	Logger        *slog.Logger
+	// LogRetryBuffer, when non-nil, is used to buffer log batches that fail to
+	// reach Loki. If nil, a default buffer is created with package defaults.
+	LogRetryBuffer *logRetryBuffer
 }
 
 // Service implements observability logic.
@@ -41,6 +44,7 @@ type Service struct {
 	tenant        TenantRunner
 	prometheus    *PrometheusClient
 	loki          *LokiClient
+	logRetry      *logRetryBuffer
 	authSvc       *authz.AuthorizationService
 	log           *slog.Logger
 }
@@ -49,6 +53,10 @@ type Service struct {
 func NewService(d Deps) *Service {
 	if d.Logger == nil {
 		d.Logger = slog.Default()
+	}
+	retry := d.LogRetryBuffer
+	if retry == nil {
+		retry = newLogRetryBuffer(0, 0, d.Logger)
 	}
 
 	return &Service{
@@ -63,6 +71,7 @@ func NewService(d Deps) *Service {
 		tenant:        d.Tenant,
 		prometheus:    d.Prometheus,
 		loki:          d.Loki,
+		logRetry:      retry,
 		authSvc:       authz.NewAuthorizationService(d.Tenant, d.OrgMembers, nil),
 		log:           d.Logger,
 	}
@@ -641,16 +650,37 @@ func (s *Service) IngestMetrics(ctx context.Context, orgID string, req IngestMet
 func (s *Service) IngestLogs(ctx context.Context, orgID string, req IngestLogsRequest) error {
 	s.log.Debug("ingesting logs", "org_id", orgID, "streams", len(req.Streams))
 
+	// First, attempt to drain any previously buffered batches.
+	// This runs before the new batch so older logs reach Loki first.
+	if s.loki != nil {
+		if pending := s.logRetry.Drain(); len(pending) > 0 {
+			s.log.Info("retrying buffered log batches", "batches", len(pending))
+			for _, bt := range pending {
+				if err := s.loki.Push(ctx, bt.streams); err != nil {
+					// Re-enqueue for the next attempt.
+					s.logRetry.Enqueue(bt.orgID, bt.streams)
+					s.log.Warn("retry push to loki failed; re-buffered",
+						"org_id", bt.orgID, "error", err)
+				}
+			}
+		}
+	}
+
 	// Forward to Loki if available.
 	// Loki is optional; its failure does not abort the ingest so the agent gets
 	// 204 and retries are managed by Loki's own durability guarantees.
 	if s.loki != nil {
 		if err := s.loki.Push(ctx, req.Streams); err != nil {
-			// Log at Error (not Warn) — a failing push means logs are being lost.
-			s.log.Error("failed to push logs to loki",
+			// Buffer the batch for a later retry rather than dropping it immediately.
+			s.logRetry.Enqueue(orgID, req.Streams)
+			dropped, _ := s.logRetry.Stats()
+			s.log.Error("failed to push logs to loki; batch buffered for retry",
 				"error", err,
 				"streams", len(req.Streams),
-				"org_id", orgID)
+				"org_id", orgID,
+				"buffer_lines", s.logRetry.Size(),
+				"total_dropped", dropped,
+			)
 		} else {
 			s.log.Debug("pushed logs to loki", "streams", len(req.Streams))
 		}

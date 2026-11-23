@@ -44,12 +44,14 @@ Pop-Location
 
 function Build-ServiceCommand {
     param([string]$repo, [string]$svc, [int]$port)
+    $logFile = "$repo\logs\$svc.log"
     $lines = @(
         "`$host.ui.RawUI.WindowTitle = 'bds: $svc (:$port)'"
         "cd '$repo\backend'"
+        "New-Item -ItemType Directory -Force -Path '$repo\logs' | Out-Null"
         "Get-Content '$repo\.env' | ForEach-Object { if (`$_ -match '^\s*([^#][^=]*)=(.*)`$') { [System.Environment]::SetEnvironmentVariable(`$matches[1].Trim(), `$matches[2].Trim()) } }"
         "`$env:HTTP_ADDR = ':$port'"
-        "go run ./services/$svc/cmd/server"
+        "go run ./services/$svc/cmd/server *>&1 | Tee-Object -FilePath '$logFile' -Append"
     )
     return ($lines -join "; ")
 }
@@ -73,7 +75,8 @@ Write-Host "[3/3] Launching frontend..." -ForegroundColor Yellow
 $frontendLines = @(
     "`$host.ui.RawUI.WindowTitle = 'bds: frontend (:3000)'"
     "cd '$repo\frontend'"
-    "npm run dev"
+    "New-Item -ItemType Directory -Force -Path '$repo\logs' | Out-Null"
+    "npm run dev *>&1 | Tee-Object -FilePath '$repo\logs\frontend.log' -Append"
 )
 Start-Process powershell -ArgumentList "-NoExit", "-Command", ($frontendLines -join "; ")
 

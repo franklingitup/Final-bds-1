@@ -134,8 +134,11 @@ func TestGenerateRegistrationTokenReturnsBackendManifestURL(t *testing.T) {
 	if !strings.HasPrefix(token.ManifestURL, "https://control.example.com/v1/agent-install/") {
 		t.Fatalf("manifestUrl = %q", token.ManifestURL)
 	}
-	if token.InstallCommand != "kubectl apply -f "+token.ManifestURL {
+	if !strings.Contains(token.InstallCommand, "kubectl apply -f "+token.ManifestURL) {
 		t.Fatalf("installCommand = %q", token.InstallCommand)
+	}
+	if !strings.Contains(token.InstallCommand, "kubectl config use-context") {
+		t.Fatalf("installCommand missing context note: %q", token.InstallCommand)
 	}
 }
 
@@ -163,8 +166,11 @@ func TestGenerateRegistrationTokenUsesServerDefaultEndpoint(t *testing.T) {
 	if token.InstallCommand == "" {
 		t.Fatalf("installCommand should not be empty")
 	}
-	if token.InstallCommand != "kubectl apply -f "+token.ManifestURL {
+	if !strings.Contains(token.InstallCommand, "kubectl apply -f "+token.ManifestURL) {
 		t.Fatalf("installCommand = %q", token.InstallCommand)
+	}
+	if !strings.Contains(token.InstallCommand, "kubectl config use-context") {
+		t.Fatalf("installCommand missing context note: %q", token.InstallCommand)
 	}
 }
 

@@ -359,7 +359,13 @@ func (s *Service) GenerateRegistrationToken(ctx context.Context, orgID, userID, 
 	if err != nil {
 		return nil, apperrors.Validation(err.Error())
 	}
-	installCommand := "kubectl apply -f " + manifestURL
+	// NOTE: Before running this command, set your kubectl context to point at
+	// the target cluster (e.g. `kubectl config use-context <target-cluster>`).
+	// The manifest URL is only reachable from within the target cluster, so
+	// running it from the wrong context will fail.
+	installCommand := "# Ensure kubectl context points at the target cluster:\n" +
+		"# kubectl config use-context <target-cluster-context>\n" +
+		"kubectl apply -f " + manifestURL
 
 	return &TokenWithSecret{
 		RegistrationTokenView: toTokenView(t),
@@ -835,11 +841,15 @@ func (s *Service) CreateClusterWithToken(ctx context.Context, orgID string, req 
 			return apperrors.Validation(err.Error())
 		}
 
+		// NOTE: Before running this command, set your kubectl context to point at
+		// the target cluster (e.g. `kubectl config use-context <target-cluster>`).
 		tokenWithSecret = &TokenWithSecret{
 			RegistrationTokenView: toTokenView(t),
 			Token:                 plainToken,
 			ManifestURL:           manifestURL,
-			InstallCommand:        "kubectl apply -f " + manifestURL,
+			InstallCommand: "# Ensure kubectl context points at the target cluster:\n" +
+				"# kubectl config use-context <target-cluster-context>\n" +
+				"kubectl apply -f " + manifestURL,
 		}
 
 		// Emit event for audit
