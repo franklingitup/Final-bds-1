@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/gofiber/fiber/v2"
 
@@ -241,6 +242,13 @@ func loadKanikoConfig() builder.KanikoConfig {
 	}
 	if v := os.Getenv("BUILD_KANIKO_MEMORY_LIMIT"); v != "" {
 		cfg.MemoryLimit = v
+	}
+	if v := os.Getenv("BUILD_KANIKO_INSECURE_REGISTRIES"); v != "" {
+		for _, registry := range strings.Split(v, ",") {
+			if registry = strings.TrimSpace(registry); registry != "" {
+				cfg.InsecureRegistries = append(cfg.InsecureRegistries, registry)
+			}
+		}
 	}
 	return cfg
 }

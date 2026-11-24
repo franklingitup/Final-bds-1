@@ -92,6 +92,18 @@ func TestBuildKanikoArgs_RejectsNonHTTPGit(t *testing.T) {
 	require.Error(t, err, "ssh git URLs are not supported by the kaniko git context")
 }
 
+func TestKanikoRegistryArgs_OnlyExactAllowlistedRegistry(t *testing.T) {
+	allowlist := []string{"kind-registry:5000"}
+
+	assert.Equal(t, []string{
+		"--insecure-registry=kind-registry:5000",
+		"--skip-tls-verify-registry=kind-registry:5000",
+	}, kanikoRegistryArgs("kind-registry:5000", true, allowlist))
+	assert.Empty(t, kanikoRegistryArgs("registry.example.com", true, allowlist))
+	assert.Empty(t, kanikoRegistryArgs("kind-registry:5000.evil.example", true, allowlist))
+	assert.Empty(t, kanikoRegistryArgs("kind-registry:5000", false, allowlist))
+}
+
 func TestGitContext(t *testing.T) {
 	ctx, err := gitContext("https://github.com/acme/app.git", "main", nil)
 	require.NoError(t, err)
@@ -339,7 +351,10 @@ func (m *fakeBuildStore) List(ctx context.Context, r database.PageRequest) (data
 func (m *fakeBuildStore) ListByRepository(ctx context.Context, repoID string, r database.PageRequest) (database.Page[build.Build], error) {
 	return database.Page[build.Build]{}, nil
 }
-func (m *fakeBuildStore) Update(ctx context.Context, b *build.Build) error { m.builds[b.ID] = b; return nil }
+func (m *fakeBuildStore) Update(ctx context.Context, b *build.Build) error {
+	m.builds[b.ID] = b
+	return nil
+}
 func (m *fakeBuildStore) UpdateStatus(ctx context.Context, id, status string, e *string) error {
 	if b, ok := m.builds[id]; ok {
 		b.Status = status
@@ -393,7 +408,7 @@ func (fakeQueueStore) ReleaseStaleClaims(ctx context.Context, t time.Duration) e
 
 type fakeLogStore struct{}
 
-func (fakeLogStore) Append(ctx context.Context, l *build.BuildLog) error       { return nil }
+func (fakeLogStore) Append(ctx context.Context, l *build.BuildLog) error        { return nil }
 func (fakeLogStore) AppendBatch(ctx context.Context, l []*build.BuildLog) error { return nil }
 func (fakeLogStore) List(ctx context.Context, id string, r database.PageRequest) (database.Page[build.BuildLog], error) {
 	return database.Page[build.BuildLog]{}, nil

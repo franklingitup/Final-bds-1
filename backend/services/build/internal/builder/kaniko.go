@@ -37,6 +37,10 @@ type KanikoConfig struct {
 	// JobTTLSeconds sets ttlSecondsAfterFinished so completed Jobs are reaped by
 	// Kubernetes even if explicit cleanup is missed.
 	JobTTLSeconds int32
+	// InsecureRegistries is an explicit allowlist of local/test registries that
+	// Kaniko may contact over plain HTTP or with an untrusted TLS certificate.
+	// It is empty by default so production pushes always verify TLS.
+	InsecureRegistries []string
 }
 
 // DefaultKanikoConfig returns production-sensible defaults.
@@ -256,20 +260,21 @@ func (b *MultiBuilder) buildKanikoJobSpec(ctx context.Context, job *build.BuildJ
 	if err != nil {
 		return JobSpec{}, err
 	}
+	args = append(args, kanikoRegistryArgs(bd.TargetRegistry, bd.PushToRegistry, b.kanikoCfg.InsecureRegistries)...)
 
 	spec := JobSpec{
-		JobName:               kanikoJobName(bd.ID),
-		Namespace:             b.kanikoCfg.Namespace,
-		Image:                 b.kanikoCfg.Image,
-		ServiceAccount:        b.kanikoCfg.ServiceAccount,
-		Args:                  args,
-		Env:                   map[string]string{},
-		Labels:                jobLabels(bd.ID, job.OrgID),
-		CPURequest:            b.kanikoCfg.CPURequest,
-		MemoryRequest:         b.kanikoCfg.MemoryRequest,
-		CPULimit:              firstNonEmpty(ptrVal(bd.CPULimit), b.kanikoCfg.CPULimit),
-		MemoryLimit:           firstNonEmpty(ptrVal(bd.MemoryLimit), b.kanikoCfg.MemoryLimit),
-		ActiveDeadlineSeconds: int64(bd.TimeoutSeconds),
+		JobName:                 kanikoJobName(bd.ID),
+		Namespace:               b.kanikoCfg.Namespace,
+		Image:                   b.kanikoCfg.Image,
+		ServiceAccount:          b.kanikoCfg.ServiceAccount,
+		Args:                    args,
+		Env:                     map[string]string{},
+		Labels:                  jobLabels(bd.ID, job.OrgID),
+		CPURequest:              b.kanikoCfg.CPURequest,
+		MemoryRequest:           b.kanikoCfg.MemoryRequest,
+		CPULimit:                firstNonEmpty(ptrVal(bd.CPULimit), b.kanikoCfg.CPULimit),
+		MemoryLimit:             firstNonEmpty(ptrVal(bd.MemoryLimit), b.kanikoCfg.MemoryLimit),
+		ActiveDeadlineSeconds:   int64(bd.TimeoutSeconds),
 		TTLSecondsAfterFinished: b.kanikoCfg.JobTTLSeconds,
 	}
 
@@ -347,6 +352,28 @@ func buildKanikoArgs(bd *build.Build) ([]string, error) {
 	}
 
 	return args, nil
+}
+
+// kanikoRegistryArgs enables insecure transport only when the exact target
+// registry is present in the configured allowlist. Per-registry flags avoid
+// weakening TLS verification for source downloads or any other destination.
+func kanikoRegistryArgs(registry string, pushing bool, allowlist []string) []string {
+	if !pushing {
+		return nil
+	}
+	registry = strings.TrimSpace(strings.TrimSuffix(registry, "/"))
+	if registry == "" {
+		return nil
+	}
+	for _, allowed := range allowlist {
+		if registry == strings.TrimSpace(strings.TrimSuffix(allowed, "/")) {
+			return []string{
+				"--insecure-registry=" + registry,
+				"--skip-tls-verify-registry=" + registry,
+			}
+		}
+	}
+	return nil
 }
 
 // gitContext builds a Kaniko git context URI: git://host/path#ref[#commit].
