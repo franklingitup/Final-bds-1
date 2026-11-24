@@ -80,6 +80,12 @@ type JobSpec struct {
 	// DockerConfigJSON is the .dockerconfigjson secret content, or nil when no
 	// registry credentials are configured.
 	DockerConfigJSON []byte
+	// GitSecretName and Git credentials are used to create a short-lived
+	// Kubernetes Secret. The Job references it through secretKeyRef so tokens
+	// never appear in the Job or Pod specification.
+	GitSecretName string
+	GitUsername   string
+	GitPassword   string
 	// Labels are applied to the Job and pod (ownership + correlation).
 	Labels map[string]string
 	// Resource requests/limits and deadline.
@@ -286,8 +292,9 @@ func (b *MultiBuilder) buildKanikoJobSpec(ctx context.Context, job *build.BuildJ
 			job.LogWriter(build.LevelWarn, build.StreamSystem,
 				fmt.Sprintf("Failed to get git token: %v", err), nil)
 		} else if token != "" {
-			spec.Env["GIT_USERNAME"] = "x-access-token"
-			spec.Env["GIT_PASSWORD"] = token
+			spec.GitSecretName = kanikoGitSecretName(bd.ID)
+			spec.GitUsername = "x-access-token"
+			spec.GitPassword = token
 		}
 	}
 
@@ -468,6 +475,14 @@ func kanikoJobName(buildID string) string {
 // kanikoSecretName derives a deterministic secret name from a build ID.
 func kanikoSecretName(buildID string) string {
 	name := "bdsplatform-build-reg-" + strings.ToLower(buildID)
+	name = dns1123Invalid.ReplaceAllString(name, "-")
+	return truncateName(name)
+}
+
+// kanikoGitSecretName derives a deterministic name for short-lived Git
+// credentials so a worker retry updates and reuses the same Secret.
+func kanikoGitSecretName(buildID string) string {
+	name := "bdsplatform-build-git-" + strings.ToLower(buildID)
 	name = dns1123Invalid.ReplaceAllString(name, "-")
 	return truncateName(name)
 }

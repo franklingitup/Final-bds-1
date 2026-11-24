@@ -65,20 +65,25 @@ func restConfig() (*rest.Config, error) {
 
 // Run implements KubeBackend.
 func (k *kubeClient) Run(ctx context.Context, spec JobSpec, logSink func(stream, line string)) (JobResult, error) {
+	// Always attempt cleanup of the Job and temporary secrets when we return.
+	// A background context ensures cleanup still runs after cancellation.
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		k.cleanup(cleanupCtx, spec)
+	}()
+
 	// Ensure the registry secret exists (idempotent) before the Job references it.
 	if spec.SecretName != "" && len(spec.DockerConfigJSON) > 0 {
 		if err := k.ensureRegistrySecret(ctx, spec); err != nil {
 			return JobResult{}, fmt.Errorf("ensure registry secret: %w", err)
 		}
 	}
-
-	// Always attempt cleanup of the Job and secret when we return. Uses a
-	// background context so cleanup still runs if ctx was cancelled/timed out.
-	defer func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		k.cleanup(cleanupCtx, spec)
-	}()
+	if spec.GitSecretName != "" && spec.GitPassword != "" {
+		if err := k.ensureGitSecret(ctx, spec); err != nil {
+			return JobResult{}, fmt.Errorf("ensure git secret: %w", err)
+		}
+	}
 
 	if err := k.createJob(ctx, spec); err != nil {
 		return JobResult{}, fmt.Errorf("create job: %w", err)
@@ -124,6 +129,31 @@ func (k *kubeClient) ensureRegistrySecret(ctx context.Context, spec JobSpec) err
 	return err
 }
 
+func (k *kubeClient) ensureGitSecret(ctx context.Context, spec JobSpec) error {
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      spec.GitSecretName,
+			Namespace: spec.Namespace,
+			Labels:    spec.Labels,
+		},
+		Type: corev1.SecretTypeOpaque,
+		StringData: map[string]string{
+			"username": spec.GitUsername,
+			"password": spec.GitPassword,
+		},
+	}
+	_, err := k.cs.CoreV1().Secrets(spec.Namespace).Create(ctx, secret, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		existing, getErr := k.cs.CoreV1().Secrets(spec.Namespace).Get(ctx, spec.GitSecretName, metav1.GetOptions{})
+		if getErr != nil {
+			return getErr
+		}
+		secret.ResourceVersion = existing.ResourceVersion
+		_, err = k.cs.CoreV1().Secrets(spec.Namespace).Update(ctx, secret, metav1.UpdateOptions{})
+	}
+	return err
+}
+
 func (k *kubeClient) createJob(ctx context.Context, spec JobSpec) error {
 	job := k.buildJobObject(spec)
 	_, err := k.cs.BatchV1().Jobs(spec.Namespace).Create(ctx, job, metav1.CreateOptions{})
@@ -138,6 +168,17 @@ func (k *kubeClient) buildJobObject(spec JobSpec) *batchv1.Job {
 	var env []corev1.EnvVar
 	for key, val := range spec.Env {
 		env = append(env, corev1.EnvVar{Name: key, Value: val})
+	}
+	if spec.GitSecretName != "" {
+		for _, key := range []string{"username", "password"} {
+			env = append(env, corev1.EnvVar{
+				Name: "GIT_" + strings.ToUpper(key),
+				ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: spec.GitSecretName},
+					Key:                  key,
+				}},
+			})
+		}
 	}
 
 	container := corev1.Container{
@@ -351,8 +392,8 @@ func (k *kubeClient) streamPodLogs(ctx context.Context, spec JobSpec, logSink fu
 	}
 }
 
-// cleanup deletes the Job (foreground/background) and the registry secret. It is
-// idempotent and best-effort.
+// cleanup deletes the Job and short-lived credential secrets. It is idempotent
+// and best-effort.
 func (k *kubeClient) cleanup(ctx context.Context, spec JobSpec) {
 	policy := metav1.DeletePropagationBackground
 	_ = k.cs.BatchV1().Jobs(spec.Namespace).Delete(ctx, spec.JobName, metav1.DeleteOptions{
@@ -360,5 +401,8 @@ func (k *kubeClient) cleanup(ctx context.Context, spec JobSpec) {
 	})
 	if spec.SecretName != "" {
 		_ = k.cs.CoreV1().Secrets(spec.Namespace).Delete(ctx, spec.SecretName, metav1.DeleteOptions{})
+	}
+	if spec.GitSecretName != "" {
+		_ = k.cs.CoreV1().Secrets(spec.Namespace).Delete(ctx, spec.GitSecretName, metav1.DeleteOptions{})
 	}
 }

@@ -178,8 +178,11 @@ func TestBuildKanikoJobSpec_InjectsGitAndRegistryAuth(t *testing.T) {
 	spec, err := mb.buildKanikoJobSpec(context.Background(), job)
 	require.NoError(t, err)
 
-	assert.Equal(t, "x-access-token", spec.Env["GIT_USERNAME"])
-	assert.Equal(t, "ghs_secret", spec.Env["GIT_PASSWORD"])
+	assert.NotEmpty(t, spec.GitSecretName)
+	assert.Equal(t, "x-access-token", spec.GitUsername)
+	assert.Equal(t, "ghs_secret", spec.GitPassword)
+	assert.NotContains(t, spec.Env, "GIT_USERNAME")
+	assert.NotContains(t, spec.Env, "GIT_PASSWORD")
 	assert.NotEmpty(t, spec.SecretName, "registry secret name must be set when pushing with creds")
 	assert.NotEmpty(t, spec.DockerConfigJSON)
 	assert.Equal(t, dockerConfigMount, spec.Env["DOCKER_CONFIG"])

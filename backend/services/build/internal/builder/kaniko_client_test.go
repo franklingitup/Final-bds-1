@@ -2,6 +2,7 @@ package builder
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,19 +15,22 @@ import (
 
 func testJobSpec() JobSpec {
 	return JobSpec{
-		JobName:               "bdsplatform-build-b1",
-		SecretName:            "bdsplatform-build-reg-b1",
-		Namespace:             "builds",
-		Image:                 "gcr.io/kaniko-project/executor:v1.23.2",
-		Args:                  []string{"--context=git://x#refs/heads/main", "--destination=reg/app:1", "--digest-file=/dev/termination-log"},
-		Env:                   map[string]string{"DOCKER_CONFIG": dockerConfigMount, "GIT_PASSWORD": "t"},
-		DockerConfigJSON:      []byte(`{"auths":{}}`),
-		Labels:                jobLabels("b1", "org1"),
-		CPURequest:            "500m",
-		MemoryRequest:         "1Gi",
-		CPULimit:              "2",
-		MemoryLimit:           "4Gi",
-		ActiveDeadlineSeconds: 900,
+		JobName:                 "bdsplatform-build-b1",
+		SecretName:              "bdsplatform-build-reg-b1",
+		GitSecretName:           "bdsplatform-build-git-b1",
+		GitUsername:             "x-access-token",
+		GitPassword:             "top-secret-token",
+		Namespace:               "builds",
+		Image:                   "gcr.io/kaniko-project/executor:v1.23.2",
+		Args:                    []string{"--context=git://x#refs/heads/main", "--destination=reg/app:1", "--digest-file=/dev/termination-log"},
+		Env:                     map[string]string{"DOCKER_CONFIG": dockerConfigMount},
+		DockerConfigJSON:        []byte(`{"auths":{}}`),
+		Labels:                  jobLabels("b1", "org1"),
+		CPURequest:              "500m",
+		MemoryRequest:           "1Gi",
+		CPULimit:                "2",
+		MemoryLimit:             "4Gi",
+		ActiveDeadlineSeconds:   900,
 		TTLSecondsAfterFinished: 3600,
 	}
 }
@@ -47,6 +51,17 @@ func TestBuildJobObject(t *testing.T) {
 	assert.Equal(t, corev1.RestartPolicyNever, job.Spec.Template.Spec.RestartPolicy)
 	assert.Equal(t, digestFile, c.TerminationMessagePath)
 	assert.Equal(t, corev1.TerminationMessageReadFile, c.TerminationMessagePolicy)
+	for _, env := range c.Env {
+		if env.Name == "GIT_USERNAME" || env.Name == "GIT_PASSWORD" {
+			require.NotNil(t, env.ValueFrom)
+			require.NotNil(t, env.ValueFrom.SecretKeyRef)
+			assert.Equal(t, "bdsplatform-build-git-b1", env.ValueFrom.SecretKeyRef.Name)
+			assert.Empty(t, env.Value)
+		}
+	}
+	rawJob, err := json.Marshal(job)
+	require.NoError(t, err)
+	assert.NotContains(t, string(rawJob), "top-secret-token")
 	// Registry secret is mounted at the docker config path.
 	require.Len(t, c.VolumeMounts, 1)
 	assert.Equal(t, dockerConfigMount, c.VolumeMounts[0].MountPath)
@@ -79,6 +94,24 @@ func TestEnsureRegistrySecret_CreateThenUpdate(t *testing.T) {
 	require.NoError(t, k.ensureRegistrySecret(context.Background(), spec))
 	sec, _ = cs.CoreV1().Secrets("builds").Get(context.Background(), spec.SecretName, metav1.GetOptions{})
 	assert.Equal(t, `{"auths":{"reg":{}}}`, string(sec.Data[corev1.DockerConfigJsonKey]))
+}
+
+func TestEnsureGitSecret_CreateThenUpdate(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	k := &kubeClient{cs: cs}
+	spec := testJobSpec()
+
+	require.NoError(t, k.ensureGitSecret(context.Background(), spec))
+	sec, err := cs.CoreV1().Secrets("builds").Get(context.Background(), spec.GitSecretName, metav1.GetOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, corev1.SecretTypeOpaque, sec.Type)
+	assert.Equal(t, "top-secret-token", sec.StringData["password"])
+
+	spec.GitPassword = "rotated-token"
+	require.NoError(t, k.ensureGitSecret(context.Background(), spec))
+	sec, err = cs.CoreV1().Secrets("builds").Get(context.Background(), spec.GitSecretName, metav1.GetOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, "rotated-token", sec.StringData["password"])
 }
 
 func TestCreateJob_Idempotent(t *testing.T) {
@@ -157,6 +190,7 @@ func TestCleanup_DeletesJobAndSecret(t *testing.T) {
 	cs := fake.NewSimpleClientset(
 		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: spec.JobName, Namespace: "builds"}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: spec.SecretName, Namespace: "builds"}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: spec.GitSecretName, Namespace: "builds"}},
 	)
 	k := &kubeClient{cs: cs}
 	k.cleanup(context.Background(), spec)
@@ -164,5 +198,7 @@ func TestCleanup_DeletesJobAndSecret(t *testing.T) {
 	_, err := cs.BatchV1().Jobs("builds").Get(context.Background(), spec.JobName, metav1.GetOptions{})
 	assert.Error(t, err)
 	_, err = cs.CoreV1().Secrets("builds").Get(context.Background(), spec.SecretName, metav1.GetOptions{})
+	assert.Error(t, err)
+	_, err = cs.CoreV1().Secrets("builds").Get(context.Background(), spec.GitSecretName, metav1.GetOptions{})
 	assert.Error(t, err)
 }
