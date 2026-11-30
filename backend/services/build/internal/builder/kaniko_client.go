@@ -65,12 +65,12 @@ func restConfig() (*rest.Config, error) {
 
 // Run implements KubeBackend.
 func (k *kubeClient) Run(ctx context.Context, spec JobSpec, logSink func(stream, line string)) (JobResult, error) {
-	// Always attempt cleanup of the Job and temporary secrets when we return.
-	// A background context ensures cleanup still runs after cancellation.
+	// Credentials are short-lived and always removed. Completed Jobs are left
+	// for Kubernetes' TTL controller so operators can inspect status and logs.
 	defer func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		k.cleanup(cleanupCtx, spec)
+		k.cleanupSecrets(cleanupCtx, spec)
 	}()
 
 	// Ensure the registry secret exists (idempotent) before the Job references it.
@@ -98,6 +98,13 @@ func (k *kubeClient) Run(ctx context.Context, spec JobSpec, logSink func(stream,
 	}()
 
 	result, err := k.waitForCompletion(ctx, spec)
+	if err != nil && ctx.Err() != nil {
+		// Cancellation and client-side timeout must stop the workload
+		// immediately; terminal Jobs are instead reaped by ttlSecondsAfterFinished.
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		k.deleteJob(cleanupCtx, spec)
+		cancel()
+	}
 
 	// Give the log streamer a brief moment to flush remaining lines.
 	select {
@@ -392,13 +399,16 @@ func (k *kubeClient) streamPodLogs(ctx context.Context, spec JobSpec, logSink fu
 	}
 }
 
-// cleanup deletes the Job and short-lived credential secrets. It is idempotent
-// and best-effort.
-func (k *kubeClient) cleanup(ctx context.Context, spec JobSpec) {
+func (k *kubeClient) deleteJob(ctx context.Context, spec JobSpec) {
 	policy := metav1.DeletePropagationBackground
 	_ = k.cs.BatchV1().Jobs(spec.Namespace).Delete(ctx, spec.JobName, metav1.DeleteOptions{
 		PropagationPolicy: &policy,
 	})
+}
+
+// cleanupSecrets removes short-lived credentials while leaving terminal Jobs
+// to the Kubernetes TTL controller. It is idempotent and best-effort.
+func (k *kubeClient) cleanupSecrets(ctx context.Context, spec JobSpec) {
 	if spec.SecretName != "" {
 		_ = k.cs.CoreV1().Secrets(spec.Namespace).Delete(ctx, spec.SecretName, metav1.DeleteOptions{})
 	}

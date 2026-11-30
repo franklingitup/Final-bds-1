@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
@@ -99,6 +100,11 @@ func main() {
 	// Start build worker if enabled
 	if os.Getenv("BUILD_WORKER_ENABLED") == "true" || os.Getenv("BUILD_WORKER_ENABLED") == "1" {
 		workerCfg := build.DefaultWorkerConfig()
+		if v := os.Getenv("BUILD_MAX_CONCURRENT"); v != "" {
+			if maxConcurrent, err := strconv.Atoi(v); err == nil && maxConcurrent > 0 {
+				workerCfg.MaxConcurrent = maxConcurrent
+			}
+		}
 		builderCfg := builder.DefaultConfig()
 
 		// Configure registry credentials from environment
@@ -242,6 +248,11 @@ func loadKanikoConfig() builder.KanikoConfig {
 	}
 	if v := os.Getenv("BUILD_KANIKO_MEMORY_LIMIT"); v != "" {
 		cfg.MemoryLimit = v
+	}
+	if v := os.Getenv("BUILD_KANIKO_JOB_TTL_SECONDS"); v != "" {
+		if ttl, err := strconv.ParseInt(v, 10, 32); err == nil && ttl >= 0 {
+			cfg.JobTTLSeconds = int32(ttl)
+		}
 	}
 	if v := os.Getenv("BUILD_KANIKO_INSECURE_REGISTRIES"); v != "" {
 		for _, registry := range strings.Split(v, ",") {

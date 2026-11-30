@@ -185,7 +185,7 @@ func TestWaitForCompletion_ContextCancelled(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestCleanup_DeletesJobAndSecret(t *testing.T) {
+func TestCleanupSecrets_LeavesJobForTTLAndDeletesSecrets(t *testing.T) {
 	spec := testJobSpec()
 	cs := fake.NewSimpleClientset(
 		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: spec.JobName, Namespace: "builds"}},
@@ -193,12 +193,25 @@ func TestCleanup_DeletesJobAndSecret(t *testing.T) {
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: spec.GitSecretName, Namespace: "builds"}},
 	)
 	k := &kubeClient{cs: cs}
-	k.cleanup(context.Background(), spec)
+	k.cleanupSecrets(context.Background(), spec)
 
 	_, err := cs.BatchV1().Jobs("builds").Get(context.Background(), spec.JobName, metav1.GetOptions{})
-	assert.Error(t, err)
+	require.NoError(t, err, "terminal Job must remain for the TTL controller")
 	_, err = cs.CoreV1().Secrets("builds").Get(context.Background(), spec.SecretName, metav1.GetOptions{})
 	assert.Error(t, err)
 	_, err = cs.CoreV1().Secrets("builds").Get(context.Background(), spec.GitSecretName, metav1.GetOptions{})
+	assert.Error(t, err)
+}
+
+func TestDeleteJob_RemovesRunningJob(t *testing.T) {
+	spec := testJobSpec()
+	cs := fake.NewSimpleClientset(
+		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: spec.JobName, Namespace: "builds"}},
+	)
+	k := &kubeClient{cs: cs}
+
+	k.deleteJob(context.Background(), spec)
+
+	_, err := cs.BatchV1().Jobs("builds").Get(context.Background(), spec.JobName, metav1.GetOptions{})
 	assert.Error(t, err)
 }

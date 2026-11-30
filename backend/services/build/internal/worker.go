@@ -47,11 +47,11 @@ type BuildJob struct {
 
 // Worker polls for builds and executes them.
 type Worker struct {
-	svc       *Service
-	builder   Builder
-	cfg       WorkerConfig
-	log       *slog.Logger
-	
+	svc     *Service
+	builder Builder
+	cfg     WorkerConfig
+	log     *slog.Logger
+
 	running   map[string]context.CancelFunc
 	runningMu sync.Mutex
 }
@@ -61,13 +61,27 @@ func NewWorker(svc *Service, builder Builder, cfg WorkerConfig, log *slog.Logger
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Worker{
+	worker := &Worker{
 		svc:     svc,
 		builder: builder,
 		cfg:     cfg,
 		log:     log.With("component", "build-worker", "workerId", cfg.WorkerID),
 		running: make(map[string]context.CancelFunc),
 	}
+	svc.SetBuildCanceller(worker.Cancel)
+	return worker
+}
+
+// Cancel stops an in-process build. The builder's cancellation path deletes
+// the Kubernetes Job; false means the build was queued or already terminal.
+func (w *Worker) Cancel(buildID string) bool {
+	w.runningMu.Lock()
+	cancel, ok := w.running[buildID]
+	w.runningMu.Unlock()
+	if ok {
+		cancel()
+	}
+	return ok
 }
 
 // Run starts the worker and blocks until the context is cancelled.
@@ -80,7 +94,7 @@ func (w *Worker) Run(ctx context.Context) error {
 	pollTicker := time.NewTicker(w.cfg.PollInterval)
 	heartbeatTicker := time.NewTicker(w.cfg.HeartbeatInterval)
 	cleanupTicker := time.NewTicker(w.cfg.StaleClaimTimeout / 2)
-	
+
 	defer pollTicker.Stop()
 	defer heartbeatTicker.Stop()
 	defer cleanupTicker.Stop()
@@ -91,13 +105,13 @@ func (w *Worker) Run(ctx context.Context) error {
 			w.log.Info("shutting down build worker")
 			w.cancelAll()
 			return ctx.Err()
-			
+
 		case <-pollTicker.C:
 			w.poll(ctx)
-			
+
 		case <-heartbeatTicker.C:
 			w.heartbeatAll(ctx)
-			
+
 		case <-cleanupTicker.C:
 			w.cleanupStaleClaims(ctx)
 		}
@@ -124,10 +138,10 @@ func (w *Worker) poll(ctx context.Context) {
 	}
 
 	w.log.Info("claimed build", "buildId", build.ID, "image", build.TargetImage)
-	
+
 	// Start the build in a goroutine
 	buildCtx, cancel := context.WithTimeout(ctx, time.Duration(build.TimeoutSeconds)*time.Second)
-	
+
 	w.runningMu.Lock()
 	w.running[build.ID] = cancel
 	w.runningMu.Unlock()
@@ -139,7 +153,7 @@ func (w *Worker) poll(ctx context.Context) {
 			delete(w.running, build.ID)
 			w.runningMu.Unlock()
 		}()
-		
+
 		w.executeBuild(buildCtx, build)
 	}()
 }
@@ -155,12 +169,11 @@ func (w *Worker) executeBuild(ctx context.Context, build *Build) {
 	//   • the deferred cancel() in the caller goroutine fires before the final
 	//     log entry is committed (see Bug B in the runCommand comment).
 	//
-	// A 30-second hard deadline ensures we don't block forever if the database
-	// is unreachable.
-	logCtx, stopLogCtx := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer stopLogCtx()
-
 	logEntry := func(level, stream, message string) {
+		// Give each write its own deadline. A single deadline created at build
+		// start expires during normal long builds and drops all later logs.
+		logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
 		if err := w.svc.AppendBuildLog(logCtx, build.OrgID, build.ID, level, stream, message, nil); err != nil {
 			// Escalate to the worker logger so operators can see it even when
 			// the build log itself is unavailable.
@@ -232,7 +245,9 @@ func (w *Worker) executeBuild(ctx context.Context, build *Build) {
 			"stage", stage,
 			"error", err)
 
-		if markErr := w.svc.MarkBuildFailed(ctx, build.OrgID, build.ID, err.Error(), stage); markErr != nil {
+		finalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if markErr := w.svc.MarkBuildFailed(finalCtx, build.OrgID, build.ID, err.Error(), stage); markErr != nil {
 			w.log.Error("failed to mark build failed", "buildId", build.ID, "error", markErr)
 		}
 		return
@@ -267,7 +282,7 @@ func (w *Worker) cleanupStaleClaims(ctx context.Context) {
 func (w *Worker) cancelAll() {
 	w.runningMu.Lock()
 	defer w.runningMu.Unlock()
-	
+
 	for id, cancel := range w.running {
 		w.log.Info("cancelling build due to shutdown", "buildId", id)
 		cancel()

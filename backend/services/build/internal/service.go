@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bdsplatform/platform/backend/libs/authz"
@@ -45,6 +46,8 @@ type Service struct {
 	now        func() time.Time
 	// maxActiveBuildsPerOrg is the per-org queue cap (0 = unlimited).
 	maxActiveBuildsPerOrg int
+	cancelMu              sync.RWMutex
+	cancelRunningBuild    func(string) bool
 }
 
 // NewService creates a new build service.
@@ -64,19 +67,35 @@ func NewService(d Deps) *Service {
 		maxActive = d.MaxActiveBuildsPerOrg
 	}
 	return &Service{
-		repos:      d.Repositories,
-		builds:     d.Builds,
-		logs:       d.BuildLogs,
-		artifacts:  d.BuildArtifacts,
-		queue:      d.BuildQueue,
-		orgMembers: d.OrgMembers,
-		outbox:     d.Outbox,
-		tenant:     d.Tenant,
-		authSvc:    authSvc,
-		log:        d.Logger,
-		now:        d.Now,
+		repos:                 d.Repositories,
+		builds:                d.Builds,
+		logs:                  d.BuildLogs,
+		artifacts:             d.BuildArtifacts,
+		queue:                 d.BuildQueue,
+		orgMembers:            d.OrgMembers,
+		outbox:                d.Outbox,
+		tenant:                d.Tenant,
+		authSvc:               authSvc,
+		log:                   d.Logger,
+		now:                   d.Now,
 		maxActiveBuildsPerOrg: maxActive,
 	}
+}
+
+// SetBuildCanceller connects the API service to the in-process worker so a
+// running Kubernetes Job is cancelled immediately after its database status is
+// committed as cancelled.
+func (s *Service) SetBuildCanceller(cancel func(string) bool) {
+	s.cancelMu.Lock()
+	defer s.cancelMu.Unlock()
+	s.cancelRunningBuild = cancel
+}
+
+func (s *Service) cancelRunning(buildID string) bool {
+	s.cancelMu.RLock()
+	cancel := s.cancelRunningBuild
+	s.cancelMu.RUnlock()
+	return cancel != nil && cancel(buildID)
 }
 
 // ----------------------------------------------------------------------------
@@ -458,6 +477,9 @@ func (s *Service) CancelBuild(ctx context.Context, orgID, userID, buildID string
 		}, events.WithActor(events.Actor{Type: "user", ID: userID}),
 			events.WithResource(events.Resource{Type: "build", ID: buildID}))
 	})
+	if err == nil {
+		s.cancelRunning(buildID)
+	}
 	return b, err
 }
 
@@ -656,6 +678,9 @@ func (s *Service) MarkBuildFailed(ctx context.Context, orgID, buildID string, er
 		b, err := s.builds.GetByID(ctx, buildID)
 		if err != nil {
 			return err
+		}
+		if b.Status == StatusCancelled {
+			return nil
 		}
 
 		if err := s.builds.MarkFinished(ctx, buildID, StatusFailed, &errorMsg); err != nil {

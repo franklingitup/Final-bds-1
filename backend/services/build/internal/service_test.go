@@ -457,6 +457,11 @@ func TestProjectDeveloperCanCreateAndCancelRepositoryBuild(t *testing.T) {
 		Outbox: testOutbox{},
 		Tenant: &mockTenant{},
 	})
+	cancelCalled := false
+	svc.SetBuildCanceller(func(buildID string) bool {
+		cancelCalled = true
+		return true
+	})
 
 	build, err := svc.CreateBuild(context.Background(), orgID, userID, CreateBuildRequest{
 		RepositoryID:   ptr(repoID),
@@ -470,6 +475,15 @@ func TestProjectDeveloperCanCreateAndCancelRepositoryBuild(t *testing.T) {
 	if _, err := svc.CancelBuild(context.Background(), orgID, userID, build.ID); err != nil {
 		t.Fatalf("project developer should cancel repository build: %v", err)
 	}
+	if !cancelCalled {
+		t.Fatal("running build canceller was not called")
+	}
+	if err := svc.MarkBuildFailed(context.Background(), orgID, build.ID, "context canceled", "timeout"); err != nil {
+		t.Fatalf("late worker failure: %v", err)
+	}
+	if got := svc.builds.(*mockBuildStore).builds[build.ID].Status; got != StatusCancelled {
+		t.Fatalf("late worker failure overwrote cancelled status: %s", got)
+	}
 }
 
 func ptr[T any](value T) *T { return &value }
@@ -481,10 +495,10 @@ func TestValidateGitURL_ServiceLayer(t *testing.T) {
 	const pubIP = "140.82.121.4" // representative public GitHub IP
 
 	tests := []struct {
-		name    string
-		url     string
-		lookup  map[string][]string // nil ⇒ no stub needed (raw IP in URL)
-		wantOK  bool
+		name   string
+		url    string
+		lookup map[string][]string // nil ⇒ no stub needed (raw IP in URL)
+		wantOK bool
 	}{
 		{
 			name:   "https with public hostname",
@@ -505,46 +519,46 @@ func TestValidateGitURL_ServiceLayer(t *testing.T) {
 			wantOK: true,
 		},
 		{
-			name:    "raw public IP",
-			url:     "http://8.8.8.8/repo.git",
-			lookup:  nil,
-			wantOK:  true,
+			name:   "raw public IP",
+			url:    "http://8.8.8.8/repo.git",
+			lookup: nil,
+			wantOK: true,
 		},
 		{
-			name:    "invalid scheme ftp",
-			url:     "ftp://github.com/repo.git",
-			lookup:  nil,
-			wantOK:  false,
+			name:   "invalid scheme ftp",
+			url:    "ftp://github.com/repo.git",
+			lookup: nil,
+			wantOK: false,
 		},
 		{
-			name:    "not a URL",
-			url:     "not-a-url",
-			lookup:  nil,
-			wantOK:  false,
+			name:   "not a URL",
+			url:    "not-a-url",
+			lookup: nil,
+			wantOK: false,
 		},
 		{
-			name:    "empty",
-			url:     "",
-			lookup:  nil,
-			wantOK:  false,
+			name:   "empty",
+			url:    "",
+			lookup: nil,
+			wantOK: false,
 		},
 		{
-			name:    "loopback raw IP",
-			url:     "http://127.0.0.1/repo.git",
-			lookup:  nil,
-			wantOK:  false,
+			name:   "loopback raw IP",
+			url:    "http://127.0.0.1/repo.git",
+			lookup: nil,
+			wantOK: false,
 		},
 		{
-			name:    "cloud metadata endpoint raw IP",
-			url:     "http://169.254.169.254/latest/meta-data/",
-			lookup:  nil,
-			wantOK:  false,
+			name:   "cloud metadata endpoint raw IP",
+			url:    "http://169.254.169.254/latest/meta-data/",
+			lookup: nil,
+			wantOK: false,
 		},
 		{
-			name:    "RFC1918 raw IP",
-			url:     "http://10.0.0.1/repo.git",
-			lookup:  nil,
-			wantOK:  false,
+			name:   "RFC1918 raw IP",
+			url:    "http://10.0.0.1/repo.git",
+			lookup: nil,
+			wantOK: false,
 		},
 		{
 			name:   "hostname resolving to private IP",
