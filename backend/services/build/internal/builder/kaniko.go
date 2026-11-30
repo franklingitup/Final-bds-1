@@ -262,7 +262,9 @@ func (b *MultiBuilder) buildKanikoJobSpec(ctx context.Context, job *build.BuildJ
 		return JobSpec{}, fmt.Errorf("git URL SSRF pre-launch check: %w", err)
 	}
 
-	args, err := buildKanikoArgs(bd)
+	resolvedBuild := *bd
+	resolvedBuild.GitURL = &gitURL
+	args, err := buildKanikoArgs(&resolvedBuild)
 	if err != nil {
 		return JobSpec{}, err
 	}

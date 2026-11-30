@@ -215,7 +215,7 @@ func (m *Manager) ApplyDeployment(ctx context.Context, spec DeploymentSpec) (*Ap
 	labels := map[string]string{
 		LabelManagedBy:       LabelManagedByValue,
 		LabelDeploymentID:    spec.DeploymentID,
-		LabelApplicationName: spec.ApplicationName,
+		LabelApplicationName: spec.ApplicationSlug,
 		"app":                spec.ApplicationSlug,
 	}
 	annotations := map[string]string{
@@ -678,7 +678,7 @@ func (s ConfigMapSpec) managedLabels() map[string]string {
 	maps.Copy(labels, s.Labels)
 	labels[LabelManagedBy] = LabelManagedByValue
 	labels[LabelDeploymentID] = s.DeploymentID
-	labels[LabelApplicationName] = s.ApplicationName
+	labels[LabelApplicationName] = s.ApplicationSlug
 	if s.ApplicationSlug != "" {
 		labels["app"] = s.ApplicationSlug
 	}
@@ -904,7 +904,7 @@ func (s PVCSpec) managedLabels() map[string]string {
 	maps.Copy(labels, s.Labels)
 	labels[LabelManagedBy] = LabelManagedByValue
 	labels[LabelDeploymentID] = s.DeploymentID
-	labels[LabelApplicationName] = s.ApplicationName
+	labels[LabelApplicationName] = s.ApplicationSlug
 	if s.ApplicationSlug != "" {
 		labels["app"] = s.ApplicationSlug
 	}
@@ -1170,7 +1170,7 @@ func (s IngressSpec) managedLabels() map[string]string {
 	maps.Copy(labels, s.Labels)
 	labels[LabelManagedBy] = LabelManagedByValue
 	labels[LabelDeploymentID] = s.DeploymentID
-	labels[LabelApplicationName] = s.ApplicationName
+	labels[LabelApplicationName] = s.ApplicationSlug
 	if s.ApplicationSlug != "" {
 		labels["app"] = s.ApplicationSlug
 	}

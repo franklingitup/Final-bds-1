@@ -82,15 +82,15 @@ type buildSucceededEvent struct {
 // the same interfaces the service uses, so the consumer is unit-testable with
 // the existing in-memory fakes.
 type BuildConsumerDeps struct {
-	Deployments  DeploymentStore
-	Releases     ReleaseStore
-	Processed    ProcessedEventStore
-	Outbox       events.Outbox
-	Tenant       TenantRunner
-	Subscriber   events.Subscriber
+	Deployments   DeploymentStore
+	Releases      ReleaseStore
+	Processed     ProcessedEventStore
+	Outbox        events.Outbox
+	Tenant        TenantRunner
+	Subscriber    events.Subscriber
 	SubjectPrefix string
-	Logger       *slog.Logger
-	Now          func() time.Time
+	Logger        *slog.Logger
+	Now           func() time.Time
 }
 
 // BuildConsumer subscribes to build.succeeded events and rolls the freshly built
@@ -370,8 +370,12 @@ func composeImageRef(registry, image string) string {
 	if strings.HasPrefix(image, registry+"/") {
 		return image
 	}
-	if firstSeg := strings.SplitN(image, "/", 2)[0]; strings.ContainsAny(firstSeg, ".:") || firstSeg == "localhost" {
-		return image
+	parts := strings.SplitN(image, "/", 2)
+	if len(parts) == 2 {
+		firstSeg := parts[0]
+		if strings.ContainsAny(firstSeg, ".:") || firstSeg == "localhost" {
+			return image
+		}
 	}
 	return registry + "/" + image
 }

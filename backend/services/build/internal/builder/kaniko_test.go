@@ -190,6 +190,20 @@ func TestBuildKanikoJobSpec_InjectsGitAndRegistryAuth(t *testing.T) {
 	assert.Equal(t, managedByValue, spec.Labels[labelManagedBy])
 }
 
+func TestBuildKanikoJobSpec_NormalizesSSHContextToHTTPS(t *testing.T) {
+	svc := newFakeService(t)
+	mb := NewMultiBuilder(DefaultConfig(), svc.svc).
+		WithKubeBackend(nil, DefaultKanikoConfig())
+
+	b := newTestBuild()
+	b.GitURL = strp("git@github.com:acme/app.git")
+	job := &build.BuildJob{Build: b, OrgID: b.OrgID, LogWriter: noopLog}
+	spec, err := mb.buildKanikoJobSpec(context.Background(), job)
+	require.NoError(t, err)
+
+	assert.Contains(t, spec.Args, "--context=git://github.com/acme/app.git#refs/heads/main")
+}
+
 func TestBuildKanikoJobSpec_NoRegistrySecretWhenNoPush(t *testing.T) {
 	svc := newFakeService(t)
 	mb := NewMultiBuilder(DefaultConfig(), svc.svc)

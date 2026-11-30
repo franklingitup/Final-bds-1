@@ -84,14 +84,14 @@ func seedDeployment(deps *fakeDeploymentStore, id, orgID, image string) {
 
 func TestImageRepository(t *testing.T) {
 	cases := map[string]string{
-		"ghcr.io/acme/api:v1.2.3":                   "ghcr.io/acme/api",
-		"ghcr.io/acme/api@sha256:deadbeef":          "ghcr.io/acme/api",
-		"ghcr.io/acme/api:v1@sha256:deadbeef":       "ghcr.io/acme/api",
-		"ghcr.io/acme/api":                          "ghcr.io/acme/api",
-		"localhost:5000/acme/api:latest":            "localhost:5000/acme/api",
-		"localhost:5000/acme/api":                   "localhost:5000/acme/api",
-		"registry:5000/team/app@sha256:abc":         "registry:5000/team/app",
-		"docker.io/library/nginx:1.27":              "docker.io/library/nginx",
+		"ghcr.io/acme/api:v1.2.3":             "ghcr.io/acme/api",
+		"ghcr.io/acme/api@sha256:deadbeef":    "ghcr.io/acme/api",
+		"ghcr.io/acme/api:v1@sha256:deadbeef": "ghcr.io/acme/api",
+		"ghcr.io/acme/api":                    "ghcr.io/acme/api",
+		"localhost:5000/acme/api:latest":      "localhost:5000/acme/api",
+		"localhost:5000/acme/api":             "localhost:5000/acme/api",
+		"registry:5000/team/app@sha256:abc":   "registry:5000/team/app",
+		"docker.io/library/nginx:1.27":        "docker.io/library/nginx",
 	}
 	for in, want := range cases {
 		assert.Equalf(t, want, imageRepository(in), "imageRepository(%q)", in)
@@ -100,6 +100,7 @@ func TestImageRepository(t *testing.T) {
 
 func TestComposeImageRef(t *testing.T) {
 	assert.Equal(t, "ghcr.io/acme/api", composeImageRef("ghcr.io", "acme/api"))
+	assert.Equal(t, "kind-registry:5000/api:latest", composeImageRef("kind-registry:5000", "api:latest"))
 	assert.Equal(t, "ghcr.io/acme/api", composeImageRef("ghcr.io", "ghcr.io/acme/api"))
 	assert.Equal(t, "acme/api", composeImageRef("", "acme/api"))
 	// Image already carries its own registry host: leave untouched.

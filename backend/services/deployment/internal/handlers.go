@@ -30,11 +30,11 @@ func pageRequest(c *fiber.Ctx) database.PageRequest {
 	return database.PageRequest{Limit: c.QueryInt("limit", 0), Cursor: c.Query("cursor")}
 }
 
-func orgID(c *fiber.Ctx) string       { return c.Params("orgId") }
-func projectID(c *fiber.Ctx) string   { return c.Params("projectId") }
-func appID(c *fiber.Ctx) string       { return c.Params("appId") }
+func orgID(c *fiber.Ctx) string        { return c.Params("orgId") }
+func projectID(c *fiber.Ctx) string    { return c.Params("projectId") }
+func appID(c *fiber.Ctx) string        { return c.Params("appId") }
 func deploymentID(c *fiber.Ctx) string { return c.Params("deploymentId") }
-func releaseID(c *fiber.Ctx) string   { return c.Params("releaseId") }
+func releaseID(c *fiber.Ctx) string    { return c.Params("releaseId") }
 
 // ----------------------------------------------------------------------------
 // Applications
@@ -136,9 +136,15 @@ func (h *Handler) CreateDeployment(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
+	var revision *int
+	var release any
+	if rel != nil {
+		revision = &rel.Revision
+		release = toReleaseView(rel)
+	}
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
-		"deployment": toDeploymentView(dep, &rel.Revision),
-		"release":    toReleaseView(rel),
+		"deployment": toDeploymentView(dep, revision),
+		"release":    release,
 	})
 }
 

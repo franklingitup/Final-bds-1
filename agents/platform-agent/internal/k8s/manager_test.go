@@ -60,6 +60,8 @@ func TestManager_ApplyDeployment_Create(t *testing.T) {
 	assert.Equal(t, int32(3), *dep.Spec.Replicas)
 	assert.Equal(t, "nginx:1.25", dep.Spec.Template.Spec.Containers[0].Image)
 	assert.Equal(t, "dep-1", dep.Labels[LabelDeploymentID])
+	assert.Equal(t, "my-app", dep.Labels[LabelApplicationName],
+		"human-readable application names are not valid Kubernetes label values")
 	assert.Equal(t, "1", dep.Annotations[AnnotationRevision])
 	assert.Equal(t, "rel-1", dep.Annotations[AnnotationReleaseID])
 
