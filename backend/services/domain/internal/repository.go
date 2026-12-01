@@ -104,7 +104,10 @@ RETURNING created_at, updated_at, version`
 
 func (r *domainRepo) GetByID(ctx context.Context, id string) (*Domain, error) {
 	d, err := database.QueryOne[Domain](ctx, r.db.Conn(ctx),
-		"SELECT * FROM domains WHERE id = $1 AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", id)
+		`SELECT * FROM domains
+		 WHERE id = $1
+		   AND status != 'deleted'
+		   AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`, id)
 	if err != nil {
 		return nil, err
 	}

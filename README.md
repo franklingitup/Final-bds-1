@@ -80,6 +80,39 @@ cd backend && go run tools/check-gateway-coverage/main.go
 cd backend && go run tools/noblanketscopeauth/cmd/noblanketscopeauth/main.go ./...
 ```
 
+## bds CLI
+
+The Go CLI talks only to the API gateway and authenticates with a service-account
+API token. Its config is stored in `~/.bds/config.json` with the gateway URL,
+token, and default organization.
+
+```bash
+# Build or install.
+go build -o bds ./tools/bds
+
+# Save credentials created from Organization Settings > API Keys.
+./bds login --api-url http://localhost:8080 --token "$BDS_API_TOKEN" --org "$BDS_ORG_ID"
+./bds whoami
+
+# Read platform resources.
+./bds clusters list
+./bds deployments list
+./bds pods --cluster "$CLUSTER_ID" --phase Running
+./bds logs --pod nginx-abc --follow
+
+# Create and roll back deployments.
+./bds deployments create --application "$APP_ID" --cluster "$CLUSTER_ID" --image nginx:latest --port 80
+./bds deployments rollback "$DEPLOYMENT_ID"
+
+# Every read command supports machine-readable output.
+./bds clusters list --json
+```
+
+`--api-url`, `--token`, and `--org` override saved values. The CLI reports
+distinct guidance for invalid credentials (401), insufficient access (403), and
+rate limiting (429). Run its httptest-backed suite with
+`go test ./tools/bds/...`.
+
 ## Helm deployment
 
 ```bash

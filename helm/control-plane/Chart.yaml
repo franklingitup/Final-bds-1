@@ -20,6 +20,10 @@ dependencies:
     version: 0.1.0
     repository: "file://../charts/service"
   - name: service
+    alias: project
+    version: 0.1.0
+    repository: "file://../charts/service"
+  - name: service
     alias: cluster
     version: 0.1.0
     repository: "file://../charts/service"

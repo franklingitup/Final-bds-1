@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useParams } from "next/navigation";
-import { RefreshCw, RotateCcw, Activity, History, Settings, FileText, BarChart3, Loader2, Globe, Plus, Copy, Check, ShieldCheck, Trash2, AlertCircle, Pencil } from "lucide-react";
+import { RefreshCw, RotateCcw, Activity, History, Settings, FileText, BarChart3, Loader2, Globe, Plus, Copy, Check, ShieldCheck, Trash2, AlertCircle, Pencil, Boxes } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -29,16 +29,19 @@ import { formatDate, formatRelativeTime } from "@/lib/utils";
 import { observabilityApi, type LogsResponse, type ResourceMetrics } from "@/lib/api/observability";
 import { domainsApi, type DomainView, VerificationStatus, CertificateStatus } from "@/lib/api/domains";
 import { toast } from "@/hooks/use-toast";
+import { useClusterPods } from "@/hooks/use-clusters";
+import { PodInventoryTable } from "@/components/clusters/pod-inventory-table";
 
 // Hook to fetch deployment logs
-function useDeploymentLogs(orgId: string, deploymentId: string, enabled: boolean) {
+function useDeploymentLogs(orgId: string, deploymentId: string, pod: string, enabled: boolean) {
+  const escapedPod = pod.replaceAll("\\", "\\\\").replaceAll("\"", "\\\"");
   return useQuery({
-    queryKey: ["deploymentLogs", orgId, deploymentId],
+    queryKey: ["deploymentLogs", orgId, deploymentId, pod],
     queryFn: () =>
       observabilityApi.queryLogs(orgId, {
         // The agent ships this Kubernetes deployment ID under the
         // `deployment_id` Loki stream label.
-        query: `{deployment_id="${deploymentId}"}`,
+        query: `{deployment_id="${deploymentId}"${escapedPod ? `,pod="${escapedPod}"` : ""}}`,
         start: "-1h",
         limit: 100,
         direction: "backward",
@@ -104,6 +107,7 @@ export default function DeploymentDetailPage() {
   const rollback = useRollback(orgId, deploymentId);
   const retryBuild = useRetryBuild(orgId, deploymentId);
   const updateDeployment = useUpdateDeployment(orgId, deploymentId);
+  const podsQuery = useClusterPods(orgId, deployment?.clusterId || "");
 
   // Edit resources state
   const [editingResources, setEditingResources] = React.useState(false);
@@ -132,10 +136,17 @@ export default function DeploymentDetailPage() {
   
   // State for active tab to enable lazy loading of observability data
   const [activeTab, setActiveTab] = React.useState("releases");
+  const [selectedLogPod, setSelectedLogPod] = React.useState("");
+  React.useEffect(() => {
+    const query = new URLSearchParams(window.location.search);
+    if (query.get("tab") === "logs") setActiveTab("logs");
+    setSelectedLogPod(query.get("pod") || "");
+  }, []);
   
   const { data: logs, isLoading: logsLoading, error: logsError } = useDeploymentLogs(
     orgId,
     deploymentId,
+    selectedLogPod,
     activeTab === "logs"
   );
   const { data: metrics, isLoading: metricsLoading, error: metricsError } = useDeploymentMetrics(
@@ -312,6 +323,10 @@ export default function DeploymentDetailPage() {
           <TabsTrigger value="logs" className="gap-2">
             <FileText className="h-4 w-4" />
             Logs
+          </TabsTrigger>
+          <TabsTrigger value="pods" className="gap-2">
+            <Boxes className="h-4 w-4" />
+            Pods
           </TabsTrigger>
           <TabsTrigger value="metrics" className="gap-2">
             <BarChart3 className="h-4 w-4" />
@@ -592,12 +607,31 @@ export default function DeploymentDetailPage() {
           </Card>
         </TabsContent>
 
+        <TabsContent value="pods" className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>Deployment Pods</CardTitle>
+              <CardDescription>Select a pod to open its logs</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <PodInventoryTable
+                pods={(podsQuery.data?.items ?? []).filter((pod) => pod.deploymentId === deploymentId)}
+                loading={podsQuery.isLoading}
+                error={!!podsQuery.error}
+                onRetry={() => podsQuery.refetch()}
+                deploymentLogsHref={(pod) => `?tab=logs&pod=${encodeURIComponent(pod.name)}`}
+              />
+            </CardContent>
+          </Card>
+        </TabsContent>
+
         <TabsContent value="logs" className="space-y-4">
           <Card>
             <CardHeader>
               <CardTitle>Recent Logs</CardTitle>
               <CardDescription>
                 Log output from this deployment (last hour)
+                {selectedLogPod && ` · pod ${selectedLogPod}`}
               </CardDescription>
             </CardHeader>
             <CardContent>

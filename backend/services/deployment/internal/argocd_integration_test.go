@@ -76,10 +76,10 @@ func TestArgoApplicationsMigrationAndRepo(t *testing.T) {
 	clusterID := uuid.NewString()
 	depID := uuid.NewString()
 
-	argoExec(t, db, `INSERT INTO organizations (id, name, slug) VALUES ($1,'Org','org-'||substr($1::text,1,8))`, orgID)
-	argoExec(t, db, `INSERT INTO organizations (id, name, slug) VALUES ($1,'Org2','org-'||substr($1::text,1,8))`, otherOrg)
-	argoExec(t, db, `INSERT INTO projects (id, org_id, name, slug, status) VALUES ($1,$2,'P','p-'||substr($1::text,1,8),'active')`, projectID, orgID)
-	argoExec(t, db, `INSERT INTO clusters (id, org_id, name, slug, status) VALUES ($1,$2,'C','c-'||substr($1::text,1,8),'connected')`, clusterID, orgID)
+	argoExec(t, db, `INSERT INTO organizations (id, name, slug) VALUES ($1::uuid,'Org','org-'||substr($1::text,1,8))`, orgID)
+	argoExec(t, db, `INSERT INTO organizations (id, name, slug) VALUES ($1::uuid,'Org2','org-'||substr($1::text,1,8))`, otherOrg)
+	argoExec(t, db, `INSERT INTO projects (id, org_id, name, slug, status) VALUES ($1::uuid,$2::uuid,'P','p-'||substr($1::text,1,8),'active')`, projectID, orgID)
+	argoExec(t, db, `INSERT INTO clusters (id, org_id, name, slug, status) VALUES ($1::uuid,$2::uuid,'C','c-'||substr($1::text,1,8),'connected')`, clusterID, orgID)
 
 	require.NoError(t, db.WithTenant(ctx, orgID, func(ctx context.Context) error {
 		app := &Application{ProjectID: projectID, Name: "app", Slug: "app", RuntimeType: RuntimeContainer}
@@ -97,17 +97,17 @@ func TestArgoApplicationsMigrationAndRepo(t *testing.T) {
 	// Upsert + Get.
 	require.NoError(t, db.WithTenant(ctx, orgID, func(ctx context.Context) error {
 		rec := &ArgoApplication{
-			DeploymentID:  depID,
-			OrgID:         orgID,
-			AppName:       "app-" + depID[:8],
-			RepoURL:       "https://github.com/acme/config",
-			Path:          "prod",
+			DeploymentID:   depID,
+			OrgID:          orgID,
+			AppName:        "app-" + depID[:8],
+			RepoURL:        "https://github.com/acme/config",
+			Path:           "prod",
 			TargetRevision: "main",
-			SourceType:    SourceTypeDirectory,
-			DestNamespace: "app",
-			AutoSync:      true,
-			SelfHeal:      true,
-			Prune:         true,
+			SourceType:     SourceTypeDirectory,
+			DestNamespace:  "app",
+			AutoSync:       true,
+			SelfHeal:       true,
+			Prune:          true,
 		}
 		require.NoError(t, store.Upsert(ctx, rec))
 
@@ -135,6 +135,7 @@ func TestArgoApplicationsMigrationAndRepo(t *testing.T) {
 	// RLS: another tenant cannot see the row.
 	require.NoError(t, db.WithTenant(ctx, otherOrg, func(ctx context.Context) error {
 		_, err := store.Get(ctx, depID)
+		require.Error(t, err)
 		assert.True(t, database.IsNotFound(err), "cross-tenant read must be denied by RLS")
 		return nil
 	}))

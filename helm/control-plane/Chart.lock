@@ -35,5 +35,8 @@ dependencies:
 - name: service
   repository: file://../charts/service
   version: 0.1.0
-digest: sha256:faa570760c3399326e0a433b1b4c825618a72c2947bada952c9f222e9a2c7ce9
-generated: "2026-09-09T02:19:45.0975365+05:30"
+- name: service
+  repository: file://../charts/service
+  version: 0.1.0
+digest: sha256:9ffc54b74947eb1ebd0a56aef48f5f6e2bb4b763852a795976c31ff22ea3214c
+generated: "2026-11-24T05:15:46.2737415+05:30"

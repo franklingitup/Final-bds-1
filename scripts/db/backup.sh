@@ -46,7 +46,7 @@ echo "[backup] SHA256: $(cat "$CHECKSUM_FILE")"
 # Row count verification (quick sanity check)
 echo "[backup] Row counts:"
 psql "$DATABASE_URL" -c "
-  SELECT schemaname, tablename, n_live_tup::bigint AS rows
+  SELECT schemaname, relname AS tablename, n_live_tup::bigint AS rows
   FROM pg_stat_user_tables
   ORDER BY n_live_tup DESC
   LIMIT 20;" 2>/dev/null || echo "  (psql not available for row count — skip)"

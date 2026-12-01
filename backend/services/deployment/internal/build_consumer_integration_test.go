@@ -82,9 +82,9 @@ func TestBuildConsumerIntegration(t *testing.T) {
 	clusterID := uuid.NewString()
 	depID := uuid.NewString()
 
-	bcExec(t, db, `INSERT INTO organizations (id, name, slug) VALUES ($1, 'Org', 'org-'||substr($1::text,1,8))`, orgID)
-	bcExec(t, db, `INSERT INTO projects (id, org_id, name, slug, status) VALUES ($1,$2,'Proj','proj-'||substr($1::text,1,8),'active')`, projectID, orgID)
-	bcExec(t, db, `INSERT INTO clusters (id, org_id, name, slug, status) VALUES ($1,$2,'Cl','cl-'||substr($1::text,1,8),'connected')`, clusterID, orgID)
+	bcExec(t, db, `INSERT INTO organizations (id, name, slug) VALUES ($1::uuid, 'Org', 'org-'||substr($1::text,1,8))`, orgID)
+	bcExec(t, db, `INSERT INTO projects (id, org_id, name, slug, status) VALUES ($1::uuid,$2::uuid,'Proj','proj-'||substr($1::text,1,8),'active')`, projectID, orgID)
+	bcExec(t, db, `INSERT INTO clusters (id, org_id, name, slug, status) VALUES ($1::uuid,$2::uuid,'Cl','cl-'||substr($1::text,1,8),'connected')`, clusterID, orgID)
 
 	// Seed an application + deployment + initial release directly (RLS-scoped).
 	require.NoError(t, db.WithTenant(ctx, orgID, func(ctx context.Context) error {
@@ -95,7 +95,7 @@ func TestBuildConsumerIntegration(t *testing.T) {
 			return err
 		}
 		dep := &Deployment{
-			TenantModel: database.TenantModel{Model: database.Model{ID: depID}, OrgID: orgID},
+			TenantModel:   database.TenantModel{Model: database.Model{ID: depID}, OrgID: orgID},
 			ApplicationID: appID, ClusterID: clusterID, Image: "ghcr.io/acme/api:v1", Replicas: 2,
 			Status: StatusSucceeded, EnvVars: []byte("[]"),
 		}

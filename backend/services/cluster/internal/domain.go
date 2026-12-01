@@ -81,6 +81,36 @@ type Heartbeat struct {
 	ReceivedAt        time.Time `db:"received_at"`
 }
 
+// ClusterPod is the latest pod inventory reported by a cluster agent.
+type ClusterPod struct {
+	ID              string    `db:"id" json:"id"`
+	OrgID           string    `db:"org_id" json:"organizationId"`
+	ClusterID       string    `db:"cluster_id" json:"clusterId"`
+	Namespace       string    `db:"namespace" json:"namespace"`
+	Name            string    `db:"name" json:"name"`
+	Phase           string    `db:"phase" json:"phase"`
+	ReadyContainers int       `db:"ready_containers" json:"readyContainers"`
+	TotalContainers int       `db:"total_containers" json:"totalContainers"`
+	RestartCount    int       `db:"restart_count" json:"restartCount"`
+	NodeName        string    `db:"node_name" json:"node"`
+	PodCreatedAt    time.Time `db:"pod_created_at" json:"createdAt"`
+	OwnerKind       string    `db:"owner_kind" json:"ownerKind,omitempty"`
+	OwnerName       string    `db:"owner_name" json:"ownerName,omitempty"`
+	DeploymentID    *string   `db:"deployment_id" json:"deploymentId,omitempty"`
+	SnapshotID      string    `db:"snapshot_id" json:"-"`
+	ObservedAt      time.Time `db:"observed_at" json:"observedAt"`
+	CreatedAt       time.Time `db:"created_at" json:"-"`
+	UpdatedAt       time.Time `db:"updated_at" json:"-"`
+}
+
+type PodInventoryRequest struct {
+	SnapshotID string       `json:"snapshotId"`
+	ObservedAt time.Time    `json:"observedAt"`
+	ChunkIndex int          `json:"chunkIndex"`
+	ChunkCount int          `json:"chunkCount"`
+	Pods       []ClusterPod `json:"pods"`
+}
+
 // ----------------------------------------------------------------------------
 // Request / Response DTOs
 // ----------------------------------------------------------------------------

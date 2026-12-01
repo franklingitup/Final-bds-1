@@ -317,6 +317,8 @@ func TestInstallManifestIncludesObservabilityEnvironmentDefaults(t *testing.T) {
 		"LOG_SHIPPER_ENABLED":        "true",
 		"LOG_SHIPPER_BATCH_INTERVAL": "5s",
 		"MAX_TAILED_PODS":            "50",
+		"POD_INVENTORY_ENABLED":      "true",
+		"POD_INVENTORY_INTERVAL":     "30s",
 	}
 	for name, value := range want {
 		if got[name] != value {
@@ -347,6 +349,10 @@ func TestInstallManifestObservabilityDefaultsMatchHelmChart(t *testing.T) {
 			BatchInterval string `yaml:"batchInterval"`
 			MaxTailedPods int    `yaml:"maxTailedPods"`
 		} `yaml:"logShipper"`
+		PodInventory struct {
+			Enabled  bool   `yaml:"enabled"`
+			Interval string `yaml:"interval"`
+		} `yaml:"podInventory"`
 	}
 	if err := yaml.Unmarshal(valuesBytes, &values); err != nil {
 		t.Fatalf("parse Helm values: %v", err)
@@ -366,6 +372,12 @@ func TestInstallManifestObservabilityDefaultsMatchHelmChart(t *testing.T) {
 	}
 	if got := strconv.Itoa(values.LogShipper.MaxTailedPods); got != defaultLogShipperMaxTailedPods {
 		t.Errorf("Helm logShipper.maxTailedPods = %q, manifest default = %q", got, defaultLogShipperMaxTailedPods)
+	}
+	if got := strconv.FormatBool(values.PodInventory.Enabled); got != defaultPodInventoryEnabled {
+		t.Errorf("Helm podInventory.enabled = %q, manifest default = %q", got, defaultPodInventoryEnabled)
+	}
+	if got := values.PodInventory.Interval; got != defaultPodInventoryInterval {
+		t.Errorf("Helm podInventory.interval = %q, manifest default = %q", got, defaultPodInventoryInterval)
 	}
 }
 

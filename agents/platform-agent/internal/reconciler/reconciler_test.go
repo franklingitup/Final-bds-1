@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 // ----------------------------------------------------------------------------
 
 type fakeDeploymentClient struct {
+	mu               sync.RWMutex
 	deployments      []controlplane.DesiredDeployment
 	reportedStatuses map[string]controlplane.DeploymentStatusRequest
 	reportedProgress map[string][]controlplane.DeploymentProgressRequest
@@ -39,6 +41,8 @@ func newFakeDeploymentClient() *fakeDeploymentClient {
 }
 
 func (c *fakeDeploymentClient) GetDesiredState(ctx context.Context, creds controlplane.AgentCredentials) ([]controlplane.DesiredDeployment, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.getError != nil {
 		return nil, c.getError
 	}
@@ -47,10 +51,12 @@ func (c *fakeDeploymentClient) GetDesiredState(ctx context.Context, creds contro
 			c.deployments[i].ProjectSlug = "project-1"
 		}
 	}
-	return c.deployments, nil
+	return append([]controlplane.DesiredDeployment(nil), c.deployments...), nil
 }
 
 func (c *fakeDeploymentClient) ReportDeploymentStatusWithCreds(ctx context.Context, creds controlplane.AgentCredentials, deploymentID, releaseID string, req controlplane.DeploymentStatusRequest) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.reportError != nil {
 		return c.reportError
 	}
@@ -59,6 +65,8 @@ func (c *fakeDeploymentClient) ReportDeploymentStatusWithCreds(ctx context.Conte
 }
 
 func (c *fakeDeploymentClient) ReportDeploymentProgressWithCreds(ctx context.Context, creds controlplane.AgentCredentials, deploymentID, releaseID string, req controlplane.DeploymentProgressRequest) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.progressError != nil {
 		return c.progressError
 	}
@@ -67,6 +75,8 @@ func (c *fakeDeploymentClient) ReportDeploymentProgressWithCreds(ctx context.Con
 }
 
 func (c *fakeDeploymentClient) lastProgress(releaseID string) (controlplane.DeploymentProgressRequest, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	reqs := c.reportedProgress[releaseID]
 	if len(reqs) == 0 {
 		return controlplane.DeploymentProgressRequest{}, false
@@ -74,11 +84,19 @@ func (c *fakeDeploymentClient) lastProgress(releaseID string) (controlplane.Depl
 	return reqs[len(reqs)-1], true
 }
 
+func (c *fakeDeploymentClient) status(releaseID string) (controlplane.DeploymentStatusRequest, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	req, ok := c.reportedStatuses[releaseID]
+	return req, ok
+}
+
 // ----------------------------------------------------------------------------
 // Fake Resource Manager
 // ----------------------------------------------------------------------------
 
 type fakeResourceManager struct {
+	mu                sync.RWMutex
 	deployments       map[string]*k8s.DeploymentStatus
 	appliedSpecs      map[string]k8s.DeploymentSpec // keyed by deployment ID for uniqueness
 	namespaces        map[string]bool
@@ -271,6 +289,8 @@ func (m *fakeResourceManager) ListManagedConfigMaps(ctx context.Context) ([]stri
 }
 
 func (m *fakeResourceManager) ApplyDeployment(ctx context.Context, spec k8s.DeploymentSpec) (*k8s.ApplyResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.applyError != nil {
 		return nil, m.applyError
 	}
@@ -314,14 +334,19 @@ func (m *fakeResourceManager) GetPodHealth(ctx context.Context, _ string, appSlu
 }
 
 func (m *fakeResourceManager) GetDeploymentStatus(ctx context.Context, _ string, name string) (*k8s.DeploymentStatus, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	status, ok := m.deployments[name]
 	if !ok {
 		return nil, nil
 	}
-	return status, nil
+	cp := *status
+	return &cp, nil
 }
 
 func (m *fakeResourceManager) DeleteDeployment(ctx context.Context, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.deleteError != nil {
 		return m.deleteError
 	}
@@ -334,6 +359,8 @@ func (m *fakeResourceManager) DeleteDeployment(ctx context.Context, name string)
 }
 
 func (m *fakeResourceManager) ListManagedDeployments(ctx context.Context) ([]string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	var names []string
 	for name := range m.deployments {
 		namespace := ""
@@ -354,6 +381,8 @@ func (m *fakeResourceManager) ListManagedDeployments(ctx context.Context) ([]str
 
 // MarkReady marks a deployment as ready.
 func (m *fakeResourceManager) MarkReady(name string, replicas int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if status, ok := m.deployments[name]; ok {
 		status.Ready = true
 		status.ReadyReplicas = replicas
@@ -364,6 +393,8 @@ func (m *fakeResourceManager) MarkReady(name string, replicas int) {
 
 // MarkFailed marks a deployment as failed.
 func (m *fakeResourceManager) MarkFailed(name string, reason, message string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if status, ok := m.deployments[name]; ok {
 		status.Failed = true
 		status.FailureReason = reason
@@ -553,7 +584,11 @@ func TestReconciler_ReportsSuccessStatus(t *testing.T) {
 	defer cancel()
 
 	// Run initial reconciliation.
-	go rec.Run(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = rec.Run(ctx)
+	}()
 
 	// Wait for initial apply.
 	time.Sleep(100 * time.Millisecond)
@@ -565,10 +600,12 @@ func TestReconciler_ReportsSuccessStatus(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 
 	cancel()
+	<-done
 
 	// Verify success was reported.
-	require.Contains(t, client.reportedStatuses, "rel-1")
-	assert.Equal(t, "succeeded", client.reportedStatuses["rel-1"].Status)
+	status, ok := client.status("rel-1")
+	require.True(t, ok)
+	assert.Equal(t, "succeeded", status.Status)
 }
 
 func TestReconciler_ReportsFailureStatus(t *testing.T) {
@@ -596,7 +633,11 @@ func TestReconciler_ReportsFailureStatus(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go rec.Run(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = rec.Run(ctx)
+	}()
 
 	time.Sleep(100 * time.Millisecond)
 
@@ -606,10 +647,12 @@ func TestReconciler_ReportsFailureStatus(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 
 	cancel()
+	<-done
 
 	// Verify failure was reported.
-	require.Contains(t, client.reportedStatuses, "rel-1")
-	assert.Equal(t, "failed", client.reportedStatuses["rel-1"].Status)
+	status, ok := client.status("rel-1")
+	require.True(t, ok)
+	assert.Equal(t, "failed", status.Status)
 }
 
 func TestReconciler_DeletesOrphanedDeployments(t *testing.T) {

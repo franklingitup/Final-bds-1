@@ -125,6 +125,28 @@ func (h *AgentHandler) AgentHeartbeat(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"status": "ok"})
 }
 
+// IngestPodInventory handles a bounded chunk of a cluster-wide pod snapshot.
+func (h *AgentHandler) IngestPodInventory(c *fiber.Ctx) error {
+	agent := AgentFromContext(c.UserContext())
+	if agent == nil {
+		return apperrors.Unauthorized("agent authentication required")
+	}
+	if c.Params("clusterId") != agent.ClusterID {
+		return apperrors.Forbidden("cluster ID mismatch")
+	}
+	if len(c.Body()) > 1024*1024 {
+		return c.Status(fiber.StatusRequestEntityTooLarge).JSON(fiber.Map{"error": "pod inventory payload exceeds 1 MiB"})
+	}
+	var req PodInventoryRequest
+	if err := c.BodyParser(&req); err != nil {
+		return apperrors.Validation("invalid request body")
+	}
+	if err := h.svc.IngestPodInventory(c.UserContext(), agent.OrganizationID, agent.ClusterID, req); err != nil {
+		return err
+	}
+	return c.SendStatus(fiber.StatusNoContent)
+}
+
 // RegisterAgentRoutes mounts agent-specific routes onto the app.
 // These routes use credential-based authentication (X-Cluster-ID, X-Agent-ID).
 //
@@ -135,6 +157,7 @@ func (h *AgentHandler) AgentHeartbeat(c *fiber.Ctx) error {
 func RegisterAgentRoutes(app *fiber.App, h *AgentHandler) {
 	agent := app.Group("/v1/agent", h.AgentAuthMiddleware())
 	agent.Post("/clusters/:clusterId/heartbeat", h.AgentHeartbeat)
+	agent.Post("/clusters/:clusterId/pods", h.IngestPodInventory)
 }
 
 // clusterValidatorImpl implements ClusterValidator using direct database queries.

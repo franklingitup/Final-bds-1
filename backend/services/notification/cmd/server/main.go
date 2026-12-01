@@ -121,6 +121,12 @@ func main() {
 	// Run HTTP server
 	if err := httpserver.Run(cfg, func(app *fiber.App) {
 		notification.RegisterRoutesWithDeps(app, handler, verifier)
+		notification.RegisterAlertmanagerWebhook(
+			app,
+			svc,
+			os.Getenv("ALERTMANAGER_WEBHOOK_TOKEN"),
+			os.Getenv("ALERT_NOTIFICATION_ORG_ID"),
+		)
 	}); err != nil {
 		slog.Error("server exited with error", "error", err)
 		os.Exit(1)

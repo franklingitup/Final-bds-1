@@ -52,10 +52,12 @@ const (
 
 // Principal is the authenticated caller.
 type Principal struct {
-	UserID       string
-	OrgID        string
-	OrgRoles     []OrgRole
-	ProjectRoles map[string]ProjectRole // projectID -> role
+	UserID         string
+	OrgID          string
+	OrgRoles       []OrgRole
+	ProjectRoles   map[string]ProjectRole // projectID -> role
+	ServiceAccount bool
+	Scopes         []string
 }
 
 // AccessRequest describes an authorization query.

@@ -5,13 +5,13 @@ groups:
   - name: platform.service_health
     rules:
       - alert: ServiceDown
-        expr: up{job="control-plane"} == 0
+        expr: up{job=~"gateway|services"} == 0
         for: 2m
         labels:
           severity: critical
         annotations:
           summary: "BDS Platform service is down"
-          description: "Service {{ $labels.instance }} has been unreachable for 2 minutes."
+          description: "Service {{ $labels.service }} ({{ $labels.instance }}) has been unreachable for 2 minutes."
           runbook: |
             1. SSH to the host and check: `ps aux | grep server`
             2. Review service logs: `tail -200 logs/<service>.log`

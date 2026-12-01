@@ -76,7 +76,9 @@ RETURNING created_at, updated_at`
 
 func (r *argoAppRepo) Get(ctx context.Context, deploymentID string) (*ArgoApplication, error) {
 	a, err := database.QueryOne[ArgoApplication](ctx, r.db.Conn(ctx),
-		"SELECT * FROM argo_applications WHERE deployment_id = $1", deploymentID)
+		`SELECT * FROM argo_applications
+		 WHERE deployment_id = $1
+		   AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`, deploymentID)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +87,9 @@ func (r *argoAppRepo) Get(ctx context.Context, deploymentID string) (*ArgoApplic
 
 func (r *argoAppRepo) GetByAppName(ctx context.Context, appName string) (*ArgoApplication, error) {
 	a, err := database.QueryOne[ArgoApplication](ctx, r.db.Conn(ctx),
-		"SELECT * FROM argo_applications WHERE app_name = $1", appName)
+		`SELECT * FROM argo_applications
+		 WHERE app_name = $1
+		   AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`, appName)
 	if err != nil {
 		return nil, err
 	}
@@ -102,6 +106,7 @@ UPDATE argo_applications SET
     drift = $6,
     observed_at = now()
 WHERE deployment_id = $1
+  AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
 RETURNING observed_at, updated_at`
 	row := r.db.Conn(ctx).QueryRow(ctx, sql,
 		a.DeploymentID, a.SyncStatus, a.HealthStatus, a.OperationPhase, a.SyncedRevision, a.Drift)
@@ -109,6 +114,8 @@ RETURNING observed_at, updated_at`
 }
 
 func (r *argoAppRepo) Delete(ctx context.Context, deploymentID string) error {
-	_, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM argo_applications WHERE deployment_id = $1", deploymentID)
+	_, err := r.db.Conn(ctx).Exec(ctx, `DELETE FROM argo_applications
+		WHERE deployment_id = $1
+		  AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`, deploymentID)
 	return database.MapError(err)
 }

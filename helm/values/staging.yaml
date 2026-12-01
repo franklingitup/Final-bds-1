@@ -20,6 +20,17 @@
 
 global:
   environment: staging
+  env:
+    - name: DATABASE_URL
+      valueFrom:
+        secretKeyRef:
+          name: bdsplatform-runtime-secrets
+          key: DATABASE_URL
+    - name: JWT_SIGNING_KEY
+      valueFrom:
+        secretKeyRef:
+          name: bdsplatform-runtime-secrets
+          key: JWT_SIGNING_KEY
 
 gateway:
   replicaCount: 2

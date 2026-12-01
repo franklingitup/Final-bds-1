@@ -16,6 +16,8 @@ const (
 	defaultLogShipperEnabled        = "true"
 	defaultLogShipperBatchInterval  = "5s"
 	defaultLogShipperMaxTailedPods  = "50"
+	defaultPodInventoryEnabled      = "true"
+	defaultPodInventoryInterval     = "30s"
 )
 
 // InstallManifestGenerator renders the self-contained manifest used to install
@@ -91,6 +93,8 @@ func (g *InstallManifestGenerator) Generate(token, controlPlaneEndpoint string) 
 		LogShipperEnabled       string
 		LogShipperBatchInterval string
 		MaxTailedPods           string
+		PodInventoryEnabled     string
+		PodInventoryInterval    string
 	}{
 		Namespace:               g.namespace,
 		Image:                   g.image,
@@ -101,6 +105,8 @@ func (g *InstallManifestGenerator) Generate(token, controlPlaneEndpoint string) 
 		LogShipperEnabled:       defaultLogShipperEnabled,
 		LogShipperBatchInterval: defaultLogShipperBatchInterval,
 		MaxTailedPods:           defaultLogShipperMaxTailedPods,
+		PodInventoryEnabled:     defaultPodInventoryEnabled,
+		PodInventoryInterval:    defaultPodInventoryInterval,
 	}
 
 	tmpl, err := template.New("agent-install").Parse(agentInstallManifestTemplate)
@@ -299,6 +305,10 @@ spec:
               value: {{printf "%q" .LogShipperBatchInterval}}
             - name: MAX_TAILED_PODS
               value: {{printf "%q" .MaxTailedPods}}
+            - name: POD_INVENTORY_ENABLED
+              value: {{printf "%q" .PodInventoryEnabled}}
+            - name: POD_INVENTORY_INTERVAL
+              value: {{printf "%q" .PodInventoryInterval}}
             - name: HEALTH_ADDR
               value: ":8080"
             - name: METRICS_ADDR

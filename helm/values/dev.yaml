@@ -1,5 +1,24 @@
 # Environment overrides for dev. Apply with:
 #   helm upgrade --install control-plane helm/control-plane -f helm/values/dev.yaml
+global:
+  environment: development
+  env:
+    - name: DATABASE_URL
+      valueFrom:
+        secretKeyRef:
+          name: bdsplatform-runtime-secrets
+          key: DATABASE_URL
+    - name: JWT_SIGNING_KEY
+      valueFrom:
+        secretKeyRef:
+          name: bdsplatform-runtime-secrets
+          key: JWT_SIGNING_KEY
+    - name: SECRETS_MASTER_KEY
+      valueFrom:
+        secretKeyRef:
+          name: bdsplatform-runtime-secrets
+          key: SECRETS_MASTER_KEY
+
 gateway:
   replicaCount: 1
   autoscaling:

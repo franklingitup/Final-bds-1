@@ -69,7 +69,7 @@ services:
   registry:
     image: registry:2
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
     volumes:
       - registry-data:/var/lib/registry
     environment:
@@ -81,6 +81,17 @@ services:
       - "9090:9090"
     volumes:
       - ./infra/local/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infra/local/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+    depends_on:
+      - alertmanager
+
+  alertmanager:
+    image: prom/alertmanager:latest
+    ports:
+      - "9093:9093"
+    volumes:
+      - ./infra/local/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./.local/alertmanager-token:/etc/alertmanager/internal_api_token:ro
 
   loki:
     image: grafana/loki:latest

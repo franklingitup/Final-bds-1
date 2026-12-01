@@ -261,6 +261,17 @@ func loadKanikoConfig() builder.KanikoConfig {
 			}
 		}
 	}
+	if v := os.Getenv("BUILD_KANIKO_PUSH_REGISTRY_MAP"); v != "" {
+		cfg.PushRegistryMap = make(map[string]string)
+		for _, mapping := range strings.Split(v, ",") {
+			source, target, ok := strings.Cut(mapping, "=")
+			source = strings.TrimSpace(source)
+			target = strings.TrimSpace(target)
+			if ok && source != "" && target != "" {
+				cfg.PushRegistryMap[source] = target
+			}
+		}
+	}
 	return cfg
 }
 

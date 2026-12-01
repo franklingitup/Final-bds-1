@@ -60,7 +60,7 @@ func domainTestDB(t *testing.T) *database.DB {
 	db, err := database.Connect(ctx, cfg)
 	require.NoError(t, err)
 
-	for _, svc := range []string{"tenant", "deployment", "domain"} {
+	for _, svc := range []string{"tenant", "project", "cluster", "deployment", "domain"} {
 		fsys, err := migrations.Service(svc)
 		require.NoError(t, err)
 		migs, err := database.LoadMigrations(fsys)
@@ -112,10 +112,41 @@ func domainTestService(t *testing.T, db *database.DB) (*Service, string, string)
 	return svc, orgID, userID
 }
 
+func seedDomainDeployment(t *testing.T, db *database.DB, orgID string) string {
+	t.Helper()
+	ctx := context.Background()
+	projectID := uuid.NewString()
+	applicationID := uuid.NewString()
+	clusterID := uuid.NewString()
+	deploymentID := uuid.NewString()
+
+	_, err := db.Conn(ctx).Exec(ctx, `
+		INSERT INTO projects (id, org_id, name, slug, status)
+		VALUES ($1::uuid, $2::uuid, 'Domain integration', $3, 'active')`,
+		projectID, orgID, "domain-project-"+projectID[:8])
+	require.NoError(t, err)
+	_, err = db.Conn(ctx).Exec(ctx, `
+		INSERT INTO clusters (id, org_id, name, slug, status)
+		VALUES ($1::uuid, $2::uuid, 'Domain integration', $3, 'connected')`,
+		clusterID, orgID, "domain-cluster-"+clusterID[:8])
+	require.NoError(t, err)
+	_, err = db.Conn(ctx).Exec(ctx, `
+		INSERT INTO applications (id, org_id, project_id, name, slug, runtime_type)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, 'Domain integration', $4, 'container')`,
+		applicationID, orgID, projectID, "domain-app-"+applicationID[:8])
+	require.NoError(t, err)
+	_, err = db.Conn(ctx).Exec(ctx, `
+		INSERT INTO deployments (id, org_id, application_id, cluster_id, image, replicas, env_vars, status)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'nginx:stable', 1, '[]'::jsonb, 'running')`,
+		deploymentID, orgID, applicationID, clusterID)
+	require.NoError(t, err)
+	return deploymentID
+}
+
 // domainTestOutbox is a no-op events.Outbox for domain integration tests.
 type domainTestOutbox struct{}
 
-func (domainTestOutbox) Enqueue(_ context.Context, _ events.Envelope) error         { return nil }
+func (domainTestOutbox) Enqueue(_ context.Context, _ events.Envelope) error { return nil }
 func (domainTestOutbox) FetchUnpublished(_ context.Context, _ int) ([]events.OutboxRecord, error) {
 	return nil, nil
 }
@@ -130,7 +161,7 @@ func TestIntegration_Domain_CRUD(t *testing.T) {
 	svc, orgID, userID := domainTestService(t, db)
 	ctx := context.Background()
 
-	deploymentID := uuid.NewString()
+	deploymentID := seedDomainDeployment(t, db, orgID)
 
 	// Create
 	dom, err := svc.CreateDomain(ctx, orgID, userID, CreateDomainRequest{
@@ -157,8 +188,9 @@ func TestIntegration_Domain_CRUD(t *testing.T) {
 	err = svc.DeleteDomain(ctx, orgID, userID, dom.ID)
 	require.NoError(t, err)
 
-	// Verify deleted
+	// Verify soft-deleted rows are no longer visible through the API repository.
 	_, _, err = svc.GetDomain(ctx, orgID, userID, dom.ID)
+	require.Error(t, err)
 	assert.True(t, database.IsNotFound(err), "domain should be deleted")
 }
 
@@ -181,13 +213,14 @@ func TestIntegration_Domain_CrossTenant(t *testing.T) {
 
 	// Create domain in org A
 	dom, err := svcA.CreateDomain(ctx, orgA, user, CreateDomainRequest{
-		DeploymentID: uuid.NewString(),
+		DeploymentID: seedDomainDeployment(t, db, orgA),
 		Domain:       "orga-" + orgA[:8] + ".com",
 	})
 	require.NoError(t, err)
 
 	// Org B tries to fetch org A's domain — must not succeed
 	_, _, err = svcA.GetDomain(ctx, orgB, user, dom.ID)
+	require.Error(t, err)
 	assert.True(t,
 		apperrors.From(err).Code == apperrors.CodeNotFound ||
 			apperrors.From(err).Code == apperrors.CodeForbidden,

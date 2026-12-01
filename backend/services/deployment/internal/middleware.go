@@ -26,7 +26,9 @@ func (h *Handler) RequireAuth() fiber.Handler {
 		}
 		c.Locals(localUserID, id.UserID)
 		c.Locals(localEmail, id.Email)
-		c.SetUserContext(authz.WithPrincipal(c.UserContext(), authz.Principal{UserID: id.UserID}))
+		c.SetUserContext(authz.WithPrincipal(c.UserContext(), authz.Principal{
+			UserID: id.UserID, OrgID: id.OrgID, ServiceAccount: id.ServiceAccount, Scopes: id.Scopes,
+		}))
 		return c.Next()
 	}
 }

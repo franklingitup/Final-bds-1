@@ -46,6 +46,12 @@ type HeartbeatStore interface {
 	ListByCluster(ctx context.Context, clusterID string, limit int) ([]Heartbeat, error)
 }
 
+// PodStore persists the latest complete pod inventory for a cluster.
+type PodStore interface {
+	UpsertChunk(ctx context.Context, orgID, clusterID, snapshotID string, observedAt time.Time, pods []ClusterPod, finalChunk bool) error
+	ListByCluster(ctx context.Context, clusterID, namespace, phase string) ([]ClusterPod, error)
+}
+
 // ----------------------------------------------------------------------------
 // Cluster Repository
 // ----------------------------------------------------------------------------
@@ -336,6 +342,64 @@ func (r *heartbeatRepo) ListByCluster(ctx context.Context, clusterID string, lim
 	return database.QueryAll[Heartbeat](ctx, r.db.Conn(ctx),
 		"SELECT * FROM cluster_heartbeats WHERE cluster_id = $1 ORDER BY received_at DESC LIMIT $2",
 		clusterID, limit)
+}
+
+// ----------------------------------------------------------------------------
+// Pod Inventory Repository
+// ----------------------------------------------------------------------------
+
+type podRepo struct{ db *database.DB }
+
+func NewPodStore(db *database.DB) PodStore { return &podRepo{db: db} }
+
+func (r *podRepo) UpsertChunk(ctx context.Context, orgID, clusterID, snapshotID string, observedAt time.Time, pods []ClusterPod, finalChunk bool) error {
+	const upsert = `
+INSERT INTO cluster_pods (
+    id, org_id, cluster_id, namespace, name, phase, ready_containers,
+    total_containers, restart_count, node_name, pod_created_at, owner_kind,
+    owner_name, deployment_id, snapshot_id, observed_at
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+ON CONFLICT (cluster_id, namespace, name) DO UPDATE SET
+    phase=EXCLUDED.phase, ready_containers=EXCLUDED.ready_containers,
+    total_containers=EXCLUDED.total_containers, restart_count=EXCLUDED.restart_count,
+    node_name=EXCLUDED.node_name, pod_created_at=EXCLUDED.pod_created_at,
+    owner_kind=EXCLUDED.owner_kind, owner_name=EXCLUDED.owner_name,
+    deployment_id=EXCLUDED.deployment_id,
+    snapshot_id=EXCLUDED.snapshot_id, observed_at=EXCLUDED.observed_at, updated_at=now()
+WHERE cluster_pods.org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+  AND cluster_pods.cluster_id = EXCLUDED.cluster_id`
+	for i := range pods {
+		p := &pods[i]
+		if p.ID == "" {
+			p.ID = uuid.NewString()
+		}
+		if _, err := r.db.Conn(ctx).Exec(ctx, upsert,
+			p.ID, orgID, clusterID, p.Namespace, p.Name, p.Phase,
+			p.ReadyContainers, p.TotalContainers, p.RestartCount, p.NodeName,
+			p.PodCreatedAt, p.OwnerKind, p.OwnerName, p.DeploymentID, snapshotID, observedAt,
+		); err != nil {
+			return database.MapError(err)
+		}
+	}
+	if finalChunk {
+		_, err := r.db.Conn(ctx).Exec(ctx,
+			`DELETE FROM cluster_pods WHERE cluster_id=$1 AND snapshot_id<>$2
+			 AND org_id=NULLIF(current_setting('app.current_org_id', true), '')::uuid`,
+			clusterID, snapshotID)
+		return database.MapError(err)
+	}
+	return nil
+}
+
+func (r *podRepo) ListByCluster(ctx context.Context, clusterID, namespace, phase string) ([]ClusterPod, error) {
+	const query = `
+SELECT * FROM cluster_pods
+WHERE cluster_id=$1
+  AND org_id=NULLIF(current_setting('app.current_org_id', true), '')::uuid
+  AND ($2='' OR namespace=$2)
+  AND ($3='' OR phase=$3)
+ORDER BY namespace, name`
+	return database.QueryAll[ClusterPod](ctx, r.db.Conn(ctx), query, clusterID, namespace, phase)
 }
 
 // ----------------------------------------------------------------------------

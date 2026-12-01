@@ -56,6 +56,11 @@ export function FormInput<T extends FieldValues>({
         type={type}
         placeholder={placeholder}
         autoComplete={autoComplete}
+        onWheel={
+          type === "number"
+            ? (event) => event.currentTarget.blur()
+            : undefined
+        }
         {...register(name)}
         aria-invalid={!!error}
       />
@@ -144,8 +149,16 @@ export function FormSelect<T extends FieldValues>({
         name={name}
         control={control}
         render={({ field }) => (
-          <Select onValueChange={field.onChange} defaultValue={field.value}>
-            <SelectTrigger id={name} aria-invalid={!!error}>
+          <Select
+            name={field.name}
+            onValueChange={field.onChange}
+            value={typeof field.value === "string" ? field.value : ""}
+          >
+            <SelectTrigger
+              id={name}
+              onBlur={field.onBlur}
+              aria-invalid={!!error}
+            >
               <SelectValue placeholder={placeholder} />
             </SelectTrigger>
             <SelectContent>

@@ -256,6 +256,25 @@ func (h *Handler) GetHeartbeats(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"items": views})
 }
 
+func (h *Handler) ListPods(c *fiber.Ctx) error {
+	org := orgID(c)
+	if org == "" {
+		return errOrgRequired
+	}
+	pods, err := h.svc.ListPods(
+		c.UserContext(),
+		org,
+		callerIdentity(c).UserID,
+		clusterID(c),
+		c.Query("namespace"),
+		c.Query("phase"),
+	)
+	if err != nil {
+		return err
+	}
+	return c.JSON(fiber.Map{"items": pods})
+}
+
 // ----------------------------------------------------------------------------
 // Internal API (service-to-service)
 // ----------------------------------------------------------------------------

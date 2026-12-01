@@ -119,3 +119,16 @@ export function useClusterHeartbeats(orgId: string, clusterId: string) {
     refetchInterval: 30000,
   });
 }
+
+export function useClusterPods(
+  orgId: string,
+  clusterId: string,
+  filters?: { namespace?: string; phase?: string }
+) {
+  return useQuery({
+    queryKey: ["organizations", orgId, "clusters", clusterId, "pods", filters],
+    queryFn: () => clustersApi.listPods(orgId, clusterId, filters),
+    enabled: !!orgId && !!clusterId,
+    refetchInterval: 30000,
+  });
+}

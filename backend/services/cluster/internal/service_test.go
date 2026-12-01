@@ -296,6 +296,38 @@ type fakeHeartbeatStore struct {
 	heartbeats []Heartbeat
 }
 
+type fakePodStore struct {
+	pods []ClusterPod
+}
+
+func (f *fakePodStore) UpsertChunk(_ context.Context, orgID, clusterID, snapshotID string, observedAt time.Time, pods []ClusterPod, final bool) error {
+	for i := range pods {
+		pods[i].OrgID, pods[i].ClusterID = orgID, clusterID
+		pods[i].SnapshotID, pods[i].ObservedAt = snapshotID, observedAt
+		f.pods = append(f.pods, pods[i])
+	}
+	if final {
+		filtered := f.pods[:0]
+		for _, pod := range f.pods {
+			if pod.ClusterID != clusterID || pod.SnapshotID == snapshotID {
+				filtered = append(filtered, pod)
+			}
+		}
+		f.pods = filtered
+	}
+	return nil
+}
+
+func (f *fakePodStore) ListByCluster(_ context.Context, clusterID, namespace, phase string) ([]ClusterPod, error) {
+	var out []ClusterPod
+	for _, pod := range f.pods {
+		if pod.ClusterID == clusterID && (namespace == "" || pod.Namespace == namespace) && (phase == "" || pod.Phase == phase) {
+			out = append(out, pod)
+		}
+	}
+	return out, nil
+}
+
 func newFakeHeartbeatStore() *fakeHeartbeatStore {
 	return &fakeHeartbeatStore{}
 }
@@ -353,6 +385,7 @@ type testEnv struct {
 	clusters   *fakeClusterStore
 	tokens     *fakeTokenStore
 	heartbeats *fakeHeartbeatStore
+	pods       *fakePodStore
 	outbox     *fakeOutbox
 	notifier   *fakeNotifier
 	now        time.Time
@@ -372,6 +405,7 @@ func newTestEnvWithControlPlaneURL(controlPlaneURL string) *testEnv {
 	clusters := newFakeClusterStore()
 	tokens := newFakeTokenStore()
 	heartbeats := newFakeHeartbeatStore()
+	pods := &fakePodStore{}
 	outbox := &fakeOutbox{}
 	notifier := &fakeNotifier{}
 	now := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
@@ -380,6 +414,7 @@ func newTestEnvWithControlPlaneURL(controlPlaneURL string) *testEnv {
 		Clusters:              clusters,
 		Tokens:                tokens,
 		Heartbeats:            heartbeats,
+		Pods:                  pods,
 		OrgMembers:            &fakeOrgMemberStore{},
 		Outbox:                outbox,
 		Tenant:                fakeRunner{},
@@ -393,6 +428,7 @@ func newTestEnvWithControlPlaneURL(controlPlaneURL string) *testEnv {
 		clusters:   clusters,
 		tokens:     tokens,
 		heartbeats: heartbeats,
+		pods:       pods,
 		outbox:     outbox,
 		notifier:   notifier,
 		now:        now,
@@ -409,6 +445,41 @@ func (e *testEnv) createCluster(t *testing.T, orgID, userID, name, slug string) 
 		t.Fatalf("CreateCluster: %v", err)
 	}
 	return c
+}
+
+func TestPodInventoryIngestAndFilter(t *testing.T) {
+	env := newTestEnv()
+	orgID, userID := uuid.NewString(), uuid.NewString()
+	cluster := env.createCluster(t, orgID, userID, "Pod cluster", "pod-cluster")
+	snapshotID := uuid.NewString()
+	err := env.svc.IngestPodInventory(context.Background(), orgID, cluster.ID, PodInventoryRequest{
+		SnapshotID: snapshotID, ObservedAt: env.now, ChunkCount: 1,
+		Pods: []ClusterPod{
+			{Namespace: "apps", Name: "api", Phase: "Running", PodCreatedAt: env.now.Add(-time.Minute)},
+			{Namespace: "jobs", Name: "old", Phase: "Succeeded", PodCreatedAt: env.now.Add(-2 * time.Hour)},
+		},
+	})
+	if err != nil {
+		t.Fatalf("IngestPodInventory: %v", err)
+	}
+	pods, err := env.svc.ListPods(context.Background(), orgID, userID, cluster.ID, "apps", "Running")
+	if err != nil {
+		t.Fatalf("ListPods: %v", err)
+	}
+	if len(pods) != 1 || pods[0].Name != "api" {
+		t.Fatalf("pods = %+v, want only api", pods)
+	}
+}
+
+func TestPodInventoryRejectsOversizedChunk(t *testing.T) {
+	env := newTestEnv()
+	pods := make([]ClusterPod, MaxPodInventoryChunk+1)
+	err := env.svc.IngestPodInventory(context.Background(), uuid.NewString(), uuid.NewString(), PodInventoryRequest{
+		SnapshotID: uuid.NewString(), ObservedAt: env.now, ChunkCount: 1, Pods: pods,
+	})
+	if err == nil {
+		t.Fatal("expected oversized chunk validation error")
+	}
 }
 
 // ----------------------------------------------------------------------------

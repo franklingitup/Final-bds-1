@@ -3,6 +3,20 @@
 # Kubernetes Secret "bdsplatform-runtime-secrets". Never commit plaintext
 # values here.
 
+global:
+  environment: production
+  env:
+    - name: DATABASE_URL
+      valueFrom:
+        secretKeyRef:
+          name: bdsplatform-runtime-secrets
+          key: DATABASE_URL
+    - name: JWT_SIGNING_KEY
+      valueFrom:
+        secretKeyRef:
+          name: bdsplatform-runtime-secrets
+          key: JWT_SIGNING_KEY
+
 gateway:
   replicaCount: 3
   env:

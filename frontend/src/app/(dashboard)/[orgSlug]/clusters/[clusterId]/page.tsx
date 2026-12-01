@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useParams } from "next/navigation";
-import { Copy, RefreshCw, Terminal, Server, Activity, AlertTriangle } from "lucide-react";
+import { Copy, RefreshCw, Terminal, Server, Activity, AlertTriangle, Boxes } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -12,7 +12,8 @@ import { ErrorState } from "@/components/shared/error-state";
 import { ClusterStatusBadge } from "@/components/shared/status-badge";
 import { CodeBlock } from "@/components/shared/code-block";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
-import { useCluster, useGenerateRegistrationToken, useClusterHeartbeats } from "@/hooks/use-clusters";
+import { useCluster, useGenerateRegistrationToken, useClusterHeartbeats, useClusterPods } from "@/hooks/use-clusters";
+import { PodInventoryTable } from "@/components/clusters/pod-inventory-table";
 import { useOrganization } from "@/providers/organization-provider";
 import { getInstallCommand } from "@/lib/api";
 import { formatDate, formatRelativeTime, copyToClipboard } from "@/lib/utils";
@@ -26,10 +27,13 @@ export default function ClusterDetailPage() {
 
   const { data: cluster, isLoading, error, refetch } = useCluster(orgId, clusterId);
   const { data: heartbeats } = useClusterHeartbeats(orgId, clusterId);
+  const podsQuery = useClusterPods(orgId, clusterId);
   const generateToken = useGenerateRegistrationToken(orgId, clusterId);
 
   const [token, setToken] = React.useState<string | null>(null);
   const [manifestUrl, setManifestUrl] = React.useState<string | null>(null);
+  const [podNamespace, setPodNamespace] = React.useState("all");
+  const [podPhase, setPodPhase] = React.useState("all");
 
   const handleGenerateToken = async (force?: boolean) => {
     // Control plane endpoint is now sourced server-side from CONTROL_PLANE_PUBLIC_URL,
@@ -135,6 +139,10 @@ export default function ClusterDetailPage() {
           <TabsTrigger value="heartbeats" className="gap-2">
             <Activity className="h-4 w-4" />
             Heartbeats
+          </TabsTrigger>
+          <TabsTrigger value="pods" className="gap-2">
+            <Boxes className="h-4 w-4" />
+            Pods
           </TabsTrigger>
         </TabsList>
 
@@ -327,6 +335,26 @@ export default function ClusterDetailPage() {
                   No heartbeats received yet
                 </p>
               )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+        <TabsContent value="pods">
+          <Card>
+            <CardHeader>
+              <CardTitle>Pod Inventory</CardTitle>
+              <CardDescription>Cluster-wide status reported by the platform agent every 30 seconds</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <PodInventoryTable
+                pods={podsQuery.data?.items ?? []}
+                loading={podsQuery.isLoading}
+                error={!!podsQuery.error}
+                onRetry={() => podsQuery.refetch()}
+                namespace={podNamespace}
+                phase={podPhase}
+                onNamespaceChange={setPodNamespace}
+                onPhaseChange={setPodPhase}
+              />
             </CardContent>
           </Card>
         </TabsContent>

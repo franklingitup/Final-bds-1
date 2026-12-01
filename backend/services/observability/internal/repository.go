@@ -119,7 +119,9 @@ RETURNING created_at, updated_at, version`
 
 func (r *dashboardRepo) GetByID(ctx context.Context, id string) (*Dashboard, error) {
 	d, err := database.QueryOne[Dashboard](ctx, r.db.Conn(ctx),
-		"SELECT * FROM dashboards WHERE id = $1", id)
+		`SELECT * FROM dashboards
+		 WHERE id = $1
+		   AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +149,8 @@ func (r *dashboardRepo) List(ctx context.Context, orgID string, req database.Pag
 func (r *dashboardRepo) ListByResource(ctx context.Context, resourceType, resourceID string) ([]Dashboard, error) {
 	return database.QueryAll[Dashboard](ctx, r.db.Conn(ctx),
 		`SELECT * FROM dashboards 
-		 WHERE resource_type = $1 AND resource_id = $2 
+		 WHERE resource_type = $1 AND resource_id = $2
+		   AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
 		 ORDER BY is_default DESC, name ASC`,
 		resourceType, resourceID)
 }
@@ -158,7 +161,8 @@ UPDATE dashboards
 SET name = $1, description = $2, panels = $3, variables = $4,
     default_time_range = $5, refresh_interval = $6, is_shared = $7, is_default = $8,
     version = version + 1, updated_at = now()
-WHERE id = $9 AND version = $10`
+WHERE id = $9 AND version = $10
+  AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`
 
 	tag, err := r.db.Conn(ctx).Exec(ctx, sql,
 		d.Name, d.Description, d.Panels, d.Variables,
@@ -175,7 +179,9 @@ WHERE id = $9 AND version = $10`
 }
 
 func (r *dashboardRepo) Delete(ctx context.Context, id string) error {
-	tag, err := r.db.Conn(ctx).Exec(ctx, "DELETE FROM dashboards WHERE id = $1", id)
+	tag, err := r.db.Conn(ctx).Exec(ctx, `DELETE FROM dashboards
+		WHERE id = $1
+		  AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`, id)
 	if err != nil {
 		return database.MapError(err)
 	}

@@ -20,6 +20,19 @@ import (
 // - AGENT_TOKEN set to a valid registration token
 // - Running inside a Kubernetes cluster OR fake collector
 
+type fakeCollector struct {
+	info    *inventory.Info
+	healthy bool
+}
+
+func (f *fakeCollector) Collect(context.Context) (*inventory.Info, error) {
+	return f.info, nil
+}
+
+func (f *fakeCollector) CheckHealth(context.Context) bool {
+	return f.healthy
+}
+
 func TestIntegration_FullRegistrationFlow(t *testing.T) {
 	controlPlaneURL := os.Getenv("CONTROL_PLANE_URL")
 	token := os.Getenv("AGENT_TOKEN")

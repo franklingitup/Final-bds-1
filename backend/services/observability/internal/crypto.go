@@ -37,6 +37,14 @@ func (v *JWTVerifier) Verify(tokenString string) (*Identity, error) {
 
 	sub, _ := claims["sub"].(string)
 	email, _ := claims["email"].(string)
+	orgID, _ := claims["org_id"].(string)
+	rawScopes, _ := claims["scopes"].([]interface{})
+	scopes := make([]string, 0, len(rawScopes))
+	for _, scope := range rawScopes {
+		if value, ok := scope.(string); ok {
+			scopes = append(scopes, value)
+		}
+	}
 
 	// Handle sub formats: "user:<uuid>" or just "<uuid>"
 	userID := sub
@@ -45,7 +53,7 @@ func (v *JWTVerifier) Verify(tokenString string) (*Identity, error) {
 	}
 
 	return &Identity{
-		UserID: userID,
-		Email:  email,
+		UserID: userID, Email: email, OrgID: orgID, Scopes: scopes,
+		ServiceAccount: orgID != "",
 	}, nil
 }

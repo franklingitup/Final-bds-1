@@ -813,7 +813,7 @@ export default function ProjectDetailPage() {
                         </Table>
                       ) : (
                         <p className="text-sm text-muted-foreground text-center py-8">
-                          No builds yet. Click "Build" to start your first build.
+                          No builds yet. Click &quot;Build&quot; to start your first build.
                         </p>
                       )}
                     </CardContent>

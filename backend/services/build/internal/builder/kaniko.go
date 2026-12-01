@@ -41,6 +41,11 @@ type KanikoConfig struct {
 	// Kaniko may contact over plain HTTP or with an untrusted TLS certificate.
 	// It is empty by default so production pushes always verify TLS.
 	InsecureRegistries []string
+	// PushRegistryMap rewrites push hosts inside the Kaniko pod. This is useful
+	// for kind's documented localhost registry alias: clients keep the
+	// localhost:PORT image name while Kaniko contacts the registry container.
+	// It is empty by default and must never be enabled implicitly in production.
+	PushRegistryMap map[string]string
 }
 
 // DefaultKanikoConfig returns production-sensible defaults.
@@ -264,11 +269,16 @@ func (b *MultiBuilder) buildKanikoJobSpec(ctx context.Context, job *build.BuildJ
 
 	resolvedBuild := *bd
 	resolvedBuild.GitURL = &gitURL
+	pushRegistry := mappedRegistry(
+		bd.TargetRegistry,
+		b.kanikoCfg.PushRegistryMap,
+	)
+	resolvedBuild.TargetRegistry = pushRegistry
 	args, err := buildKanikoArgs(&resolvedBuild)
 	if err != nil {
 		return JobSpec{}, err
 	}
-	args = append(args, kanikoRegistryArgs(bd.TargetRegistry, bd.PushToRegistry, b.kanikoCfg.InsecureRegistries)...)
+	args = append(args, kanikoRegistryArgs(pushRegistry, bd.PushToRegistry, b.kanikoCfg.InsecureRegistries)...)
 
 	spec := JobSpec{
 		JobName:                 kanikoJobName(bd.ID),
@@ -303,7 +313,7 @@ func (b *MultiBuilder) buildKanikoJobSpec(ctx context.Context, job *build.BuildJ
 	// Registry credentials: build a .dockerconfigjson mounted at DOCKER_CONFIG so
 	// Kaniko can push. Only when pushing and credentials are configured.
 	if bd.PushToRegistry {
-		if dockerCfg, ok := b.dockerConfigForRegistry(bd.TargetRegistry); ok {
+		if dockerCfg, ok := b.dockerConfigForRegistry(pushRegistry); ok {
 			spec.DockerConfigJSON = dockerCfg
 			spec.SecretName = kanikoSecretName(bd.ID)
 			spec.Env["DOCKER_CONFIG"] = dockerConfigMount
@@ -463,6 +473,14 @@ func composeImageRef(registry, image string) string {
 		return image
 	}
 	return registry + "/" + image
+}
+
+func mappedRegistry(registry string, registryMap map[string]string) string {
+	registry = strings.TrimSpace(registry)
+	if mapped := strings.TrimSpace(registryMap[registry]); mapped != "" {
+		return mapped
+	}
+	return registry
 }
 
 var dns1123Invalid = regexp.MustCompile(`[^a-z0-9-]`)

@@ -26,7 +26,7 @@ Expected output for the `platform_app` application role:
 
 **Used by:** `auth` service (SAML SP private keys), `domain` service (TLS certificate storage).
 
-**Encryption:** AES-256-GCM. Key must be a URL-safe base64-encoded 32-byte value.
+**Encryption:** AES-256-GCM. Key must be a standard, padded base64 encoding of exactly 32 bytes.
 
 **Downtime:** Yes — brief. Services that hold in-memory caches of decrypted keys must be restarted after re-encryption.
 
@@ -34,32 +34,18 @@ Expected output for the `platform_app` application role:
 
 1. **Generate new key:**
    ```bash
-   openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
+   openssl rand -base64 32
    ```
 
 2. **Stop the auth and domain services** to prevent concurrent reads during re-encryption.
 
-3. **Re-encrypt existing records:**
-   ```bash
-   # Decrypt each encrypted column using the OLD key, re-encrypt with the NEW key.
-   # Use the provided re-encryption script:
-   go run scripts/reencrypt/main.go \
-     --old-key="$OLD_CERTIFICATE_ENCRYPTION_KEY" \
-     --new-key="$NEW_CERTIFICATE_ENCRYPTION_KEY" \
-     --tables=saml_certificates,tls_certificates \
-     --column=private_key_encrypted
-   ```
+3. **Do not rotate this key yet.** There is currently no supported
+   transactional re-encryption utility for both SAML and TLS certificate
+   schemas. Keep the old key active until that utility is implemented and
+   exercised against a backup restore. Do not use an ad-hoc column update.
 
-4. **Update the Kubernetes Secret:**
-   ```bash
-   kubectl patch secret bdsplatform-runtime-secrets \
-     --type merge \
-     -p '{"data":{"CERTIFICATE_ENCRYPTION_KEY":"'$(echo -n "$NEW_KEY" | base64)'"}}'
-   ```
-
-5. **Restart auth and domain services.**
-
-6. **Verify** SAML login and TLS certificate operations work.
+4. **Restart auth and domain with the unchanged old key.** Do not update the
+   Kubernetes Secret while this rotation remains blocked.
 
 ---
 
@@ -79,12 +65,16 @@ Expected output for the `platform_app` application role:
 
 3. **Re-encrypt existing records:**
    ```bash
-   go run scripts/reencrypt/main.go \
+   cd backend
+   go run ./services/provisioning/cmd/rotate-credential-key \
+     --database-url="$DATABASE_URL" \
      --old-key="$OLD_CREDENTIAL_ENCRYPTION_KEY" \
-     --new-key="$NEW_CREDENTIAL_ENCRYPTION_KEY" \
-     --tables=cloud_credentials \
-     --column=credentials_encrypted
+     --new-key="$NEW_CREDENTIAL_ENCRYPTION_KEY"
    ```
+   The command locks all rows in `cloud_credentials`, decrypts the
+   `credentials` column with the old key, re-encrypts and verifies it with the
+   new key, and commits all rows in one serializable transaction. Any failure
+   rolls the entire transaction back.
 
 4. **Update the Kubernetes Secret** with the new key.
 
@@ -108,20 +98,13 @@ Expected output for the `platform_app` application role:
 
 2. **Stop ALL services that might call the secrets service** (deployment, build, cluster agents).
 
-3. **Re-encrypt ALL secret values:**
-   ```bash
-   go run scripts/reencrypt/main.go \
-     --old-key="$OLD_SECRETS_MASTER_KEY" \
-     --new-key="$NEW_SECRETS_MASTER_KEY" \
-     --tables=secrets \
-     --column=encrypted_value
-   ```
+3. **Do not rotate this key yet.** There is currently no supported
+   transactional re-encryption utility for the secrets vault schema. Keep the
+   old key active until that utility is implemented and exercised against a
+   backup restore. Do not use an ad-hoc column update.
 
-4. **Update the Kubernetes Secret.**
-
-5. **Restart the secrets service, then the services stopped in step 2.**
-
-6. **Verify** by reading a known secret through the API and checking its value decrypts correctly.
+4. **Restart the stopped services with the unchanged old key.** Do not update
+   the Kubernetes Secret while this rotation remains blocked.
 
 ---
 
@@ -154,9 +137,13 @@ Expected output for the `platform_app` application role:
 
 ## Recovery: If a rotation fails mid-way
 
-If the re-encryption script fails partway through (e.g., network error, OOM):
+If `rotate-credential-key` fails (for example, because one row cannot be
+decrypted or the connection drops):
 
-1. **Do not restart services with the new key.** The database is in a partially-re-encrypted state.
-2. Run the re-encryption script again from the beginning — it uses `BEGIN`/`COMMIT` per row batch, so completed rows are safely using the new key.
-3. Only update the Kubernetes Secret and restart services after the script exits cleanly.
-4. If the database has rows in both old and new key format and the script cannot recover, restore from the most recent backup before the rotation began.
+1. **Do not restart provisioning with the new key.**
+2. The command uses one transaction for the complete rotation, so PostgreSQL
+   rolls back every update and all rows remain encrypted with the old key.
+3. Correct the reported problem and rerun the command with the same old and
+   new keys.
+4. Update the Kubernetes Secret only after the command prints
+   `rotation complete`.

@@ -66,6 +66,7 @@ func main() {
 		Clusters:              clusterStore,
 		Tokens:                cluster.NewTokenStore(db),
 		Heartbeats:            cluster.NewHeartbeatStore(db),
+		Pods:                  cluster.NewPodStore(db),
 		OrgMembers:            authz.NewOrgMemberRepo(db),
 		Outbox:                outbox,
 		Tenant:                db,

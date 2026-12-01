@@ -27,6 +27,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/bdsplatform/platform/backend/libs/database"
 )
 
 // tableIsolationCase defines one RLS-protected table to verify.
@@ -57,6 +59,7 @@ var rlsTables = []tableIsolationCase{
 	{"cluster", "clusters", "org_id"},
 	{"cluster", "cluster_registration_tokens", "org_id"},
 	{"cluster", "cluster_heartbeats", "org_id"},
+	{"cluster", "cluster_pods", "org_id"},
 	// deployment service
 	{"deployment", "applications", "org_id"},
 	{"deployment", "environments", "org_id"},
@@ -134,6 +137,41 @@ func TestCrossTenantIsolation(t *testing.T) {
 	}
 	defer superPool.Close()
 
+	// This suite must be runnable against a fresh CI database, not only a
+	// developer database whose services have already applied migrations.
+	db, err := database.ConnectURL(ctx, dbURL)
+	if err != nil {
+		t.Fatalf("connect for migrations: %v", err)
+	}
+	defer db.Close()
+	for _, service := range []string{
+		"tenant", "auth", "project", "cluster", "deployment", "secrets",
+		"audit", "build", "domain", "notification", "observability",
+		"provisioning", "outbox",
+	} {
+		fsys, err := Service(service)
+		if err != nil {
+			t.Fatalf("load %s migration fs: %v", service, err)
+		}
+		migs, err := database.LoadMigrations(fsys)
+		if err != nil {
+			t.Fatalf("load %s migrations: %v", service, err)
+		}
+		migrator, err := database.NewMigrator(db, "schema_migrations_"+service, migs)
+		if err != nil {
+			t.Fatalf("create %s migrator: %v", service, err)
+		}
+		if _, err := migrator.Up(ctx); err != nil {
+			t.Fatalf("apply %s migrations: %v", service, err)
+		}
+	}
+	if _, err := superPool.Exec(ctx, `
+		GRANT USAGE ON SCHEMA public TO platform_app;
+		GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO platform_app;
+		GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO platform_app`); err != nil {
+		t.Fatalf("grant fresh schema to platform_app: %v", err)
+	}
+
 	// --- app-role connection: used for all SELECT assertions ---
 	// Derive app role URL by substituting credentials.
 	appURL := appRoleURL(dbURL)
@@ -173,6 +211,7 @@ func TestCrossTenantIsolation(t *testing.T) {
 			superPool.Exec(ctx, `DELETE FROM project_members WHERE org_id = $1`, o)
 			superPool.Exec(ctx, `DELETE FROM projects WHERE org_id = $1`, o)
 			superPool.Exec(ctx, `DELETE FROM cluster_heartbeats WHERE org_id = $1`, o)
+			superPool.Exec(ctx, `DELETE FROM cluster_pods WHERE org_id = $1`, o)
 			superPool.Exec(ctx, `DELETE FROM cluster_registration_tokens WHERE org_id = $1`, o)
 			superPool.Exec(ctx, `DELETE FROM clusters WHERE org_id = $1`, o)
 			superPool.Exec(ctx, `DELETE FROM organization_invitations WHERE org_id = $1`, o)
@@ -336,6 +375,21 @@ func seedOrgARows(t *testing.T, ctx context.Context, pool *pgxpool.Pool, orgA uu
 				 VALUES ($1, $2, 'ct-cluster', 'ct-cl', 'pending', 'kind', $3)
 				 ON CONFLICT DO NOTHING`,
 				uuid.New(), o, uuid.New())
+			return err
+		},
+		"cluster_pods": func(ctx context.Context, tx pgx.Tx, o uuid.UUID) error {
+			clusterID := uuid.New()
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO clusters (id, org_id, name, slug, status, created_by)
+				 VALUES ($1, $2, 'ct-pod-cluster', $3, 'connected', $4)`,
+				clusterID, o, "ct-pods-"+clusterID.String()[:8], uuid.New()); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx,
+				`INSERT INTO cluster_pods
+				 (id, org_id, cluster_id, namespace, name, phase, pod_created_at, snapshot_id, observed_at)
+				 VALUES ($1, $2, $3, 'default', 'ct-pod', 'Running', NOW(), $4, NOW())`,
+				uuid.New(), o, clusterID, uuid.New())
 			return err
 		},
 		"secrets": func(ctx context.Context, tx pgx.Tx, o uuid.UUID) error {

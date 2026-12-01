@@ -91,6 +91,11 @@ type Config struct {
 	// Prevents resource exhaustion on clusters with many pods.
 	MaxTailedPods int
 
+	// PodInventoryEnabled controls cluster-wide pod inventory reporting.
+	PodInventoryEnabled bool
+	// PodInventoryInterval is clamped to a minimum of 30 seconds by the collector.
+	PodInventoryInterval time.Duration
+
 	// LeaderElectionEnabled controls whether the agent participates in
 	// Kubernetes Lease-based leader election. When false (the default) the
 	// agent behaves exactly as it did before this feature existed: every
@@ -165,6 +170,8 @@ func DefaultConfig() Config {
 		LogShipperEnabled:            false,
 		LogShipperBatchInterval:      5 * time.Second,
 		MaxTailedPods:                50,
+		PodInventoryEnabled:          true,
+		PodInventoryInterval:         30 * time.Second,
 		LeaderElectionEnabled:        false,
 		LeaseName:                    "platform-agent-leader",
 		LeaseDuration:                15 * time.Second,
@@ -292,6 +299,22 @@ func LoadFromEnv() (Config, error) {
 			return cfg, fmt.Errorf("invalid MAX_TAILED_PODS: %w", err)
 		}
 		cfg.MaxTailedPods = n
+	}
+
+	if v := os.Getenv("POD_INVENTORY_ENABLED"); v == "false" || v == "0" {
+		cfg.PodInventoryEnabled = false
+	} else if v == "true" || v == "1" {
+		cfg.PodInventoryEnabled = true
+	}
+	if v := os.Getenv("POD_INVENTORY_INTERVAL"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return cfg, fmt.Errorf("invalid POD_INVENTORY_INTERVAL: %w", err)
+		}
+		if d < 30*time.Second {
+			return cfg, fmt.Errorf("POD_INVENTORY_INTERVAL must be at least 30s")
+		}
+		cfg.PodInventoryInterval = d
 	}
 
 	// Leader election.

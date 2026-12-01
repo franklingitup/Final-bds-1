@@ -25,8 +25,11 @@ func NewHandler(svc *Service, log *slog.Logger) *Handler {
 
 // Identity represents an authenticated user.
 type Identity struct {
-	UserID string
-	Email  string
+	UserID         string
+	Email          string
+	OrgID          string
+	Scopes         []string
+	ServiceAccount bool
 }
 
 // TokenVerifier verifies JWT tokens.
@@ -86,7 +89,7 @@ func (h *Handler) QueryMetrics(c *fiber.Ctx) error {
 		return apperrors.Validation("query is required")
 	}
 
-	result, err := h.svc.QueryMetrics(c.Context(), orgID, id.UserID, req)
+	result, err := h.svc.QueryMetrics(c.UserContext(), orgID, id.UserID, req)
 	if err != nil {
 		return err
 	}
@@ -111,7 +114,7 @@ func (h *Handler) QueryInstantMetrics(c *fiber.Ctx) error {
 		return apperrors.Validation("query is required")
 	}
 
-	result, err := h.svc.QueryInstantMetrics(c.Context(), orgID, id.UserID, query)
+	result, err := h.svc.QueryInstantMetrics(c.UserContext(), orgID, id.UserID, query)
 	if err != nil {
 		return err
 	}
@@ -138,7 +141,7 @@ func (h *Handler) GetResourceMetrics(c *fiber.Ctx) error {
 		return apperrors.Validation("resource type and ID are required")
 	}
 
-	result, err := h.svc.GetResourceMetrics(c.Context(), orgID, id.UserID, resourceType, resourceID)
+	result, err := h.svc.GetResourceMetrics(c.UserContext(), orgID, id.UserID, resourceType, resourceID)
 	if err != nil {
 		return err
 	}
@@ -178,7 +181,7 @@ func (h *Handler) QueryLogs(c *fiber.Ctx) error {
 		return apperrors.Validation("query is required")
 	}
 
-	result, err := h.svc.QueryLogs(c.Context(), orgID, id.UserID, req)
+	result, err := h.svc.QueryLogs(c.UserContext(), orgID, id.UserID, req)
 	if err != nil {
 		return err
 	}
@@ -203,7 +206,7 @@ func (h *Handler) GetLogStreams(c *fiber.Ctx) error {
 		Cursor: c.Query("cursor"),
 	}
 
-	result, err := h.svc.GetLogStreams(c.Context(), orgID, id.UserID, page)
+	result, err := h.svc.GetLogStreams(c.UserContext(), orgID, id.UserID, page)
 	if err != nil {
 		return err
 	}
@@ -240,7 +243,7 @@ func (h *Handler) CreateDashboard(c *fiber.Ctx) error {
 		return apperrors.Validation("invalid request body")
 	}
 
-	dash, err := h.svc.CreateDashboard(c.Context(), orgID, id.UserID, req)
+	dash, err := h.svc.CreateDashboard(c.UserContext(), orgID, id.UserID, req)
 	if err != nil {
 		return err
 	}
@@ -265,7 +268,7 @@ func (h *Handler) GetDashboard(c *fiber.Ctx) error {
 		return apperrors.Validation("dashboard ID is required")
 	}
 
-	dash, err := h.svc.GetDashboard(c.Context(), orgID, id.UserID, dashboardID)
+	dash, err := h.svc.GetDashboard(c.UserContext(), orgID, id.UserID, dashboardID)
 	if err != nil {
 		return err
 	}
@@ -290,7 +293,7 @@ func (h *Handler) ListDashboards(c *fiber.Ctx) error {
 		Cursor: c.Query("cursor"),
 	}
 
-	result, err := h.svc.ListDashboards(c.Context(), orgID, id.UserID, page)
+	result, err := h.svc.ListDashboards(c.UserContext(), orgID, id.UserID, page)
 	if err != nil {
 		return err
 	}
@@ -328,7 +331,7 @@ func (h *Handler) UpdateDashboard(c *fiber.Ctx) error {
 		return apperrors.Validation("invalid request body")
 	}
 
-	dash, err := h.svc.UpdateDashboard(c.Context(), orgID, id.UserID, dashboardID, req)
+	dash, err := h.svc.UpdateDashboard(c.UserContext(), orgID, id.UserID, dashboardID, req)
 	if err != nil {
 		return err
 	}
@@ -353,7 +356,7 @@ func (h *Handler) DeleteDashboard(c *fiber.Ctx) error {
 		return apperrors.Validation("dashboard ID is required")
 	}
 
-	if err := h.svc.DeleteDashboard(c.Context(), orgID, id.UserID, dashboardID); err != nil {
+	if err := h.svc.DeleteDashboard(c.UserContext(), orgID, id.UserID, dashboardID); err != nil {
 		return err
 	}
 
@@ -376,7 +379,7 @@ func (h *Handler) GetHealthSummary(c *fiber.Ctx) error {
 		return apperrors.Validation("organization ID is required")
 	}
 
-	summary, err := h.svc.GetHealthSummary(c.Context(), orgID, id.UserID)
+	summary, err := h.svc.GetHealthSummary(c.UserContext(), orgID, id.UserID)
 	if err != nil {
 		return err
 	}
@@ -399,7 +402,7 @@ func (h *Handler) GetResourceHealth(c *fiber.Ctx) error {
 	resourceType := c.Params("resourceType")
 	resourceID := c.Params("resourceId")
 
-	checks, err := h.svc.GetResourceHealth(c.Context(), orgID, id.UserID, resourceType, resourceID)
+	checks, err := h.svc.GetResourceHealth(c.UserContext(), orgID, id.UserID, resourceType, resourceID)
 	if err != nil {
 		return err
 	}
@@ -433,7 +436,7 @@ func (h *Handler) ListEvents(c *fiber.Ctx) error {
 		Cursor: c.Query("cursor"),
 	}
 
-	result, err := h.svc.ListEvents(c.Context(), orgID, id.UserID, page)
+	result, err := h.svc.ListEvents(c.UserContext(), orgID, id.UserID, page)
 	if err != nil {
 		return err
 	}
@@ -470,7 +473,7 @@ func (h *Handler) CreateAlertRule(c *fiber.Ctx) error {
 		return apperrors.Validation("invalid request body")
 	}
 
-	rule, err := h.svc.CreateAlertRule(c.Context(), orgID, id.UserID, req)
+	rule, err := h.svc.CreateAlertRule(c.UserContext(), orgID, id.UserID, req)
 	if err != nil {
 		return err
 	}
@@ -490,7 +493,7 @@ func (h *Handler) ListAlertRules(c *fiber.Ctx) error {
 		return apperrors.Validation("organization ID is required")
 	}
 
-	rules, err := h.svc.ListAlertRules(c.Context(), orgID, id.UserID)
+	rules, err := h.svc.ListAlertRules(c.UserContext(), orgID, id.UserID)
 	if err != nil {
 		return err
 	}
@@ -515,7 +518,7 @@ func (h *Handler) GetFiringAlerts(c *fiber.Ctx) error {
 		return apperrors.Validation("organization ID is required")
 	}
 
-	alerts, err := h.svc.GetFiringAlerts(c.Context(), orgID, id.UserID)
+	alerts, err := h.svc.GetFiringAlerts(c.UserContext(), orgID, id.UserID)
 	if err != nil {
 		return err
 	}
@@ -539,7 +542,7 @@ func (h *Handler) GetOverview(c *fiber.Ctx) error {
 		return apperrors.Validation("organization ID is required")
 	}
 
-	stats, err := h.svc.GetOverview(c.Context(), orgID, id.UserID)
+	stats, err := h.svc.GetOverview(c.UserContext(), orgID, id.UserID)
 	if err != nil {
 		return err
 	}
@@ -578,7 +581,7 @@ func (h *Handler) IngestMetrics(c *fiber.Ctx) error {
 		return apperrors.Forbidden("cluster ID mismatch")
 	}
 
-	if err := h.svc.IngestMetrics(c.Context(), agent.OrganizationID, req); err != nil {
+	if err := h.svc.IngestMetrics(c.UserContext(), agent.OrganizationID, req); err != nil {
 		return err
 	}
 
@@ -612,7 +615,7 @@ func (h *Handler) IngestLogs(c *fiber.Ctx) error {
 		"streams", len(req.Streams),
 		"lines", lineCount)
 
-	if err := h.svc.IngestLogs(c.Context(), agent.OrganizationID, req); err != nil {
+	if err := h.svc.IngestLogs(c.UserContext(), agent.OrganizationID, req); err != nil {
 		h.log.Error("log ingest failed",
 			"error", err,
 			"cluster_id", agent.ClusterID,
@@ -635,7 +638,7 @@ func (h *Handler) ReportHealth(c *fiber.Ctx) error {
 		return apperrors.Validation("invalid request body")
 	}
 
-	if err := h.svc.ReportHealth(c.Context(), agent.OrganizationID, req); err != nil {
+	if err := h.svc.ReportHealth(c.UserContext(), agent.OrganizationID, req); err != nil {
 		return err
 	}
 
@@ -645,7 +648,7 @@ func (h *Handler) ReportHealth(c *fiber.Ctx) error {
 // HealthCheck returns service health status.
 func (h *Handler) HealthCheck(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{
-		"status": "healthy",
+		"status":  "healthy",
 		"service": "observability",
 	})
 }

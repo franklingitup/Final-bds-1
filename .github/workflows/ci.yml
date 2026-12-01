@@ -31,10 +31,37 @@ jobs:
         with:
           working-directory: backend
           version: latest
+
+  gateway-coverage:
+    name: check-gateway-coverage
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - run: go run ./tools/check-gateway-coverage
+
+  scope-auth:
+    name: noblanketscopeauth
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
       - name: Check for blanket auth middleware
         run: |
           go install ./tools/noblanketscopeauth/cmd/noblanketscopeauth
-          go vet -vettool=$(go env GOPATH)/bin/noblanketscopeauth ./...
+          go vet -vettool="$(go env GOPATH)/bin/noblanketscopeauth" ./...
 
   integration:
     name: Integration tests (Go)
@@ -77,6 +104,9 @@ jobs:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/bds_test?sslmode=disable
           JWT_SIGNING_KEY: integration-test-signing-key
         run: go test ./... -tags=integration,integration_argocd,integration_buildconsumer -race -p 1 -v
+      - name: Agent integration tests
+        working-directory: agents/platform-agent
+        run: go test ./... -tags=integration -race -p 1 -v
 
   frontend:
     name: Frontend (Next.js)
@@ -93,8 +123,23 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run lint
-      - run: npm run check:api-paths
       - run: npm run build
+
+  api-paths:
+    name: check-api-paths
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run check:api-paths
 
   helm:
     name: Helm lint

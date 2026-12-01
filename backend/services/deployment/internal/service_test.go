@@ -115,7 +115,8 @@ func (f *fakeDeploymentStore) Create(ctx context.Context, d *Deployment) error {
 	d.UpdatedAt = time.Now()
 	d.Version = 1
 	d.DesiredReplicas = d.Replicas
-	f.deps[d.ID] = d
+	cp := *d
+	f.deps[d.ID] = &cp
 	return nil
 }
 
@@ -126,7 +127,8 @@ func (f *fakeDeploymentStore) GetByID(ctx context.Context, id string) (*Deployme
 	if !ok {
 		return nil, apperrors.NotFound("deployment not found")
 	}
-	return d, nil
+	cp := *d
+	return &cp, nil
 }
 
 func (f *fakeDeploymentStore) List(ctx context.Context, appID string, req database.PageRequest) (database.Page[Deployment], error) {
@@ -225,7 +227,8 @@ func (f *fakeDeploymentStore) GetLatestByEnvironment(ctx context.Context, envID 
 	if latest == nil {
 		return nil, apperrors.NotFound("no deployment for environment")
 	}
-	return latest, nil
+	cp := *latest
+	return &cp, nil
 }
 
 func (f *fakeDeploymentStore) ListAllActive(ctx context.Context) ([]Deployment, error) {
@@ -371,12 +374,15 @@ func (f *fakeReleaseStore) MarkFinished(ctx context.Context, id, status string, 
 // ----------------------------------------------------------------------------
 
 type fakeOutbox struct {
+	mu     sync.Mutex
 	events []*events.Envelope
 }
 
 // Enqueue matches events.Outbox (value receiver of Envelope). A copy is captured
 // so callers cannot mutate the recorded event afterwards.
 func (f *fakeOutbox) Enqueue(ctx context.Context, e events.Envelope) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	captured := e
 	f.events = append(f.events, &captured)
 	return nil

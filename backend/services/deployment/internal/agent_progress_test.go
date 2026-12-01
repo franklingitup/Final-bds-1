@@ -149,6 +149,8 @@ func (e *progressTestEnv) post(t *testing.T, deploymentID, releaseID, body strin
 }
 
 func (e *progressTestEnv) eventTypes() []string {
+	e.outbox.mu.Lock()
+	defer e.outbox.mu.Unlock()
 	types := make([]string, 0, len(e.outbox.events))
 	for _, ev := range e.outbox.events {
 		types = append(types, ev.Type)

@@ -11,7 +11,9 @@ import (
 const jwtIssuer = "bdsplatform-auth"
 
 type accessClaims struct {
-	Email string `json:"email"`
+	Email  string   `json:"email"`
+	OrgID  string   `json:"org_id"`
+	Scopes []string `json:"scopes"`
 	jwt.RegisteredClaims
 }
 
@@ -27,8 +29,11 @@ func NewTokenVerifier(cfg config.AuthConfig) *TokenVerifier {
 
 // Identity is the authenticated caller.
 type Identity struct {
-	UserID string
-	Email  string
+	UserID         string
+	Email          string
+	OrgID          string
+	Scopes         []string
+	ServiceAccount bool
 }
 
 // Verify parses and validates an access token.
@@ -43,5 +48,8 @@ func (v *TokenVerifier) Verify(token string) (Identity, error) {
 	if err != nil || !parsed.Valid {
 		return Identity{}, errInvalidToken
 	}
-	return Identity{UserID: claims.Subject, Email: claims.Email}, nil
+	return Identity{
+		UserID: claims.Subject, Email: claims.Email, OrgID: claims.OrgID, Scopes: claims.Scopes,
+		ServiceAccount: claims.OrgID != "",
+	}, nil
 }

@@ -1,3 +1,4 @@
+//go:build integration
 // +build integration
 
 package secrets
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bdsplatform/platform/backend/libs/database"
+	"github.com/bdsplatform/platform/backend/migrations"
 )
 
 // Integration tests require a PostgreSQL database.
@@ -27,6 +29,23 @@ func skipIfNoDatabase(t *testing.T) *database.DB {
 	db, err := database.ConnectURL(context.Background(), url)
 	if err != nil {
 		t.Fatalf("failed to connect to database: %v", err)
+	}
+	for _, service := range []string{"tenant", "project", "cluster", "deployment", "secrets"} {
+		fsys, err := migrations.Service(service)
+		if err != nil {
+			t.Fatalf("load %s migration fs: %v", service, err)
+		}
+		migs, err := database.LoadMigrations(fsys)
+		if err != nil {
+			t.Fatalf("load %s migrations: %v", service, err)
+		}
+		migrator, err := database.NewMigrator(db, "schema_migrations_"+service, migs)
+		if err != nil {
+			t.Fatalf("create %s migrator: %v", service, err)
+		}
+		if _, err := migrator.Up(context.Background()); err != nil {
+			t.Fatalf("apply %s migrations: %v", service, err)
+		}
 	}
 	return db
 }

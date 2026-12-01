@@ -50,6 +50,7 @@ func RegisterRoutes(app *fiber.App, h *Handler, registrationLimiter fiber.Handle
 
 	// Heartbeat history (read-only).
 	clusters.Get("/:clusterId/heartbeats", h.GetHeartbeats)
+	clusters.Get("/:clusterId/pods", h.ListPods)
 
 	// NOTE: User-facing heartbeat route REMOVED (SEC-CRIT-03).
 	// Agent heartbeats now use only the credential-based route:

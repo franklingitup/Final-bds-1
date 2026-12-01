@@ -46,6 +46,7 @@ import (
 	"github.com/bdsplatform/platform/agents/platform-agent/internal/logshipper"
 	"github.com/bdsplatform/platform/agents/platform-agent/internal/metrics"
 	"github.com/bdsplatform/platform/agents/platform-agent/internal/metricscollector"
+	"github.com/bdsplatform/platform/agents/platform-agent/internal/podinventory"
 	"github.com/bdsplatform/platform/agents/platform-agent/internal/reconciler"
 	"github.com/bdsplatform/platform/agents/platform-agent/internal/secrets"
 )
@@ -155,6 +156,13 @@ func main() {
 		workerFactory.LogShipperFactory = makeLogShipperFactory(cfg, client, log, isLeaderFn)
 	} else {
 		log.Info("log shipper disabled")
+	}
+
+	if cfg.PodInventoryEnabled {
+		log.Info("pod inventory collector enabled", "interval", cfg.PodInventoryInterval)
+		workerFactory.PodInventoryCollectorFactory = makePodInventoryFactory(cfg, client, log, isLeaderFn)
+	} else {
+		log.Info("pod inventory collector disabled")
 	}
 
 	a.SetWorkerFactory(workerFactory)
@@ -307,6 +315,22 @@ func makeMetricsCollectorFactory(cfg config.Config, client *controlplane.Client,
 		)
 
 		return collector, nil
+	}
+}
+
+func makePodInventoryFactory(cfg config.Config, client *controlplane.Client, log *slog.Logger, isLeader func() bool) func(creds controlplane.AgentCredentials) (*podinventory.Collector, error) {
+	return func(creds controlplane.AgentCredentials) (*podinventory.Collector, error) {
+		k8sConfig, err := rest.InClusterConfig()
+		if err != nil {
+			return nil, err
+		}
+		k8sClient, err := kubernetes.NewForConfig(k8sConfig)
+		if err != nil {
+			return nil, err
+		}
+		return podinventory.New(client, k8sClient, podinventory.Config{
+			Interval: cfg.PodInventoryInterval, AgentCredentials: creds, IsLeader: isLeader,
+		}, log.With("component", "pod-inventory")), nil
 	}
 }
 

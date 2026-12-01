@@ -104,6 +104,38 @@ func TestKanikoRegistryArgs_OnlyExactAllowlistedRegistry(t *testing.T) {
 	assert.Empty(t, kanikoRegistryArgs("kind-registry:5000", false, allowlist))
 }
 
+func TestMappedRegistry_UsesExactConfiguredPushHost(t *testing.T) {
+	registryMap := map[string]string{
+		"localhost:5001": "kind-registry:5000",
+	}
+
+	assert.Equal(t, "kind-registry:5000", mappedRegistry("localhost:5001", registryMap))
+	assert.Equal(t, "registry.example.com", mappedRegistry("registry.example.com", registryMap))
+	assert.Equal(t, "localhost:5001.evil.example", mappedRegistry("localhost:5001.evil.example", registryMap))
+}
+
+func TestBuildKanikoJobSpec_MapsOnlyPushDestination(t *testing.T) {
+	svc := newFakeService(t)
+	cfg := DefaultKanikoConfig()
+	cfg.PushRegistryMap = map[string]string{
+		"localhost:5001": "kind-registry:5000",
+	}
+	cfg.InsecureRegistries = []string{"kind-registry:5000"}
+	mb := NewMultiBuilder(DefaultConfig(), svc.svc).
+		WithKubeBackend(nil, cfg)
+
+	b := newTestBuild()
+	b.TargetRegistry = "localhost:5001"
+	b.TargetImage = "org/app:latest"
+	job := &build.BuildJob{Build: b, OrgID: b.OrgID, LogWriter: noopLog}
+	spec, err := mb.buildKanikoJobSpec(context.Background(), job)
+	require.NoError(t, err)
+
+	assert.Contains(t, spec.Args, "--destination=kind-registry:5000/org/app:latest")
+	assert.Contains(t, spec.Args, "--insecure-registry=kind-registry:5000")
+	assert.NotContains(t, spec.Args, "--destination=localhost:5001/org/app:latest")
+}
+
 func TestGitContext(t *testing.T) {
 	ctx, err := gitContext("https://github.com/acme/app.git", "main", nil)
 	require.NoError(t, err)

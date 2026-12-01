@@ -18,6 +18,7 @@ out/
 .env
 .env.local
 *.local
+.local/
 *.tfvars
 !example.tfvars
 

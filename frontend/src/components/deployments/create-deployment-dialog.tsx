@@ -23,11 +23,22 @@ import { useApplications } from "@/hooks/use-applications";
 import { useClusters } from "@/hooks/use-clusters";
 import { useProjects } from "@/hooks/use-projects";
 import { useRepositories, useCreateBuild } from "@/hooks/use-builds";
+import { deploymentsApi } from "@/lib/api";
+import {
+  composeImageReference,
+  splitImageReference,
+} from "@/lib/image-reference";
+import { createSourceDeploymentWithRollback } from "@/lib/source-deployment";
 
 const envVarSchema = z.object({
   name: z.string().min(1),
   value: z.string().min(1),
 });
+
+const optionalPortSchema = z.preprocess(
+  (value) => (value === "" || value == null ? undefined : Number(value)),
+  z.number().int().min(1).max(65535).optional()
+);
 
 // Flat schema — no z.and() + z.discriminatedUnion() which causes zodResolver
 // to mishandle z.coerce.number() across the intersection boundary.
@@ -45,7 +56,7 @@ const createDeploymentSchema = z
     targetImage: z.string().optional(),
     // shared
     replicas: z.coerce.number().min(1, "At least 1 replica required").max(100),
-    port: z.coerce.number().optional(),
+    port: optionalPortSchema,
     cpuRequest: z.string().optional(),
     cpuLimit: z.string().optional(),
     memoryRequest: z.string().optional(),
@@ -141,35 +152,49 @@ export function CreateDeploymentDialog({
   const repositoryOptions =
     repositories?.items.map((r) => ({ value: r.id, label: r.name })) ?? [];
 
+  React.useEffect(() => {
+    if (!open) {
+      reset();
+    }
+  }, [open, reset]);
+
   const onSubmit = async (data: CreateDeploymentForm) => {
     if (data.mode === "source") {
-      // Create deployment in awaiting_build, then trigger the first build.
-      const deployment = await createDeployment.mutateAsync({
-        applicationId: data.applicationId,
-        clusterId: data.clusterId,
-        // image = the target registry/name path (without tag).
-        // The build consumer pins to the immutable digest on success.
-        image: data.targetImage!,
-        replicas: data.replicas,
-        port: data.port,
-        cpuRequest: data.cpuRequest,
-        cpuLimit: data.cpuLimit,
-        memoryRequest: data.memoryRequest,
-        memoryLimit: data.memoryLimit,
-        envVars: data.envVars,
-        sourceRepositoryId: data.sourceRepositoryId,
-      });
+      const imageReference = splitImageReference(data.targetImage!);
+      const deploymentImage = composeImageReference(imageReference);
 
       // Trigger the first build from the repository's default branch.
       const repo = repositories?.items.find(
         (r) => r.id === data.sourceRepositoryId
       );
-      await createBuild.mutateAsync({
-        repositoryId: data.sourceRepositoryId,
-        gitRef: repo?.defaultBranch || "main",
-        targetImage: data.targetImage!,
-        targetRegistry: "",
-        pushToRegistry: true,
+      const deployment = await createSourceDeploymentWithRollback({
+        createDeployment: () =>
+          createDeployment.mutateAsync({
+            applicationId: data.applicationId,
+            clusterId: data.clusterId,
+            // The build consumer pins this repository to the immutable digest.
+            image: deploymentImage,
+            replicas: data.replicas,
+            port: data.port,
+            cpuRequest: data.cpuRequest,
+            cpuLimit: data.cpuLimit,
+            memoryRequest: data.memoryRequest,
+            memoryLimit: data.memoryLimit,
+            envVars: data.envVars,
+            sourceRepositoryId: data.sourceRepositoryId,
+          }),
+        createBuild: () =>
+          createBuild.mutateAsync({
+            repositoryId: data.sourceRepositoryId,
+            gitRef: repo?.defaultBranch || "main",
+            targetImage: imageReference.targetImage,
+            targetRegistry: imageReference.targetRegistry,
+            pushToRegistry: true,
+          }),
+        // The deployment API uses a soft delete, preserving audit history while
+        // removing the failed source deployment from active lists.
+        deleteDeployment: (deploymentId) =>
+          deploymentsApi.delete(orgId, deploymentId),
       });
 
       reset();

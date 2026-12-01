@@ -17,6 +17,7 @@ import (
 	"github.com/bdsplatform/platform/agents/platform-agent/internal/logshipper"
 	"github.com/bdsplatform/platform/agents/platform-agent/internal/metrics"
 	"github.com/bdsplatform/platform/agents/platform-agent/internal/metricscollector"
+	"github.com/bdsplatform/platform/agents/platform-agent/internal/podinventory"
 	"github.com/bdsplatform/platform/agents/platform-agent/internal/reconciler"
 	"github.com/bdsplatform/platform/agents/platform-agent/internal/secrets"
 )
@@ -46,6 +47,8 @@ type WorkerFactory struct {
 	// LogShipperFactory creates the log shipper.
 	// Called with agent credentials after registration.
 	LogShipperFactory func(creds controlplane.AgentCredentials) (*logshipper.Shipper, error)
+	// PodInventoryCollectorFactory creates the cluster-wide pod inventory collector.
+	PodInventoryCollectorFactory func(creds controlplane.AgentCredentials) (*podinventory.Collector, error)
 }
 
 // LeaderElector participates in leader election and blocks until its context is
@@ -65,6 +68,7 @@ type Agent struct {
 	secretsSyncer    *secrets.Syncer
 	metricsCollector *metricscollector.Collector
 	logShipper       *logshipper.Shipper
+	podInventory     *podinventory.Collector
 	leaderElector    LeaderElector
 	state            *State
 	log              *slog.Logger
@@ -202,6 +206,15 @@ func (a *Agent) Run(ctx context.Context) error {
 		}()
 	}
 
+	if a.podInventory != nil && a.cfg.PodInventoryEnabled {
+		go func() {
+			a.log.Info("starting pod inventory collector")
+			if err := a.podInventory.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				a.log.Error("pod inventory collector stopped with error", "error", err)
+			}
+		}()
+	}
+
 	// Start leader election in the background if configured. The elector only
 	// flips the leadership flag consulted by the reconciler/syncer gate; the
 	// heartbeat loop below always runs so followers stay warm. On shutdown the
@@ -312,6 +325,16 @@ func (a *Agent) initializeWorkers() error {
 			"cluster_id", creds.ClusterID,
 			"agent_id", creds.AgentID,
 			"max_tailed_pods", a.cfg.MaxTailedPods)
+	}
+
+	if a.workerFactory.PodInventoryCollectorFactory != nil && a.cfg.PodInventoryEnabled {
+		collector, err := a.workerFactory.PodInventoryCollectorFactory(creds)
+		if err != nil {
+			return fmt.Errorf("create pod inventory collector: %w", err)
+		}
+		a.podInventory = collector
+		a.log.Info("created pod inventory collector with credentials",
+			"cluster_id", creds.ClusterID, "agent_id", creds.AgentID)
 	}
 
 	return nil

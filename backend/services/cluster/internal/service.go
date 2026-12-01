@@ -23,11 +23,14 @@ const DefaultTokenTTL = 24 * time.Hour
 // HeartbeatTimeout is how long without a heartbeat before marking disconnected.
 const HeartbeatTimeout = 5 * time.Minute
 
+const MaxPodInventoryChunk = 500
+
 // Deps are the cluster service dependencies.
 type Deps struct {
 	Clusters   ClusterStore
 	Tokens     TokenStore
 	Heartbeats HeartbeatStore
+	Pods       PodStore
 	OrgMembers authz.OrgMemberStore // For org membership authorization
 	Outbox     events.Outbox
 	Tenant     TenantRunner
@@ -46,6 +49,7 @@ type Service struct {
 	clusters   ClusterStore
 	tokens     TokenStore
 	heartbeats HeartbeatStore
+	pods       PodStore
 	orgMembers authz.OrgMemberStore
 	outbox     events.Outbox
 	tenant     TenantRunner
@@ -71,6 +75,7 @@ func NewService(d Deps) *Service {
 		clusters:   d.Clusters,
 		tokens:     d.Tokens,
 		heartbeats: d.Heartbeats,
+		pods:       d.Pods,
 		orgMembers: d.OrgMembers,
 		outbox:     d.Outbox,
 		tenant:     d.Tenant,
@@ -704,6 +709,60 @@ func (s *Service) GetHeartbeats(ctx context.Context, orgID, userID, clusterID st
 	err := s.tenant.WithTenant(ctx, orgID, func(ctx context.Context) error {
 		var err error
 		out, err = s.heartbeats.ListByCluster(ctx, clusterID, limit)
+		return err
+	})
+	return out, err
+}
+
+// IngestPodInventory stores one bounded chunk of an agent's full pod snapshot.
+func (s *Service) IngestPodInventory(ctx context.Context, orgID, clusterID string, req PodInventoryRequest) error {
+	if s.pods == nil {
+		return apperrors.Internal("pod inventory store is not configured")
+	}
+	if _, err := uuid.Parse(req.SnapshotID); err != nil {
+		return apperrors.Validation("snapshotId must be a UUID")
+	}
+	if req.ObservedAt.IsZero() || req.ChunkCount < 1 || req.ChunkCount > 100 ||
+		req.ChunkIndex < 0 || req.ChunkIndex >= req.ChunkCount {
+		return apperrors.Validation("invalid pod inventory chunk metadata")
+	}
+	if len(req.Pods) > MaxPodInventoryChunk {
+		return apperrors.Validation("pod inventory chunk exceeds 500 pods")
+	}
+	filtered := make([]ClusterPod, 0, len(req.Pods))
+	for _, pod := range req.Pods {
+		if pod.Namespace == "" || pod.Name == "" || pod.PodCreatedAt.IsZero() {
+			return apperrors.Validation("pod namespace, name, and createdAt are required")
+		}
+		if (pod.Phase == "Succeeded" || pod.Phase == "Failed") &&
+			pod.PodCreatedAt.Before(req.ObservedAt.Add(-time.Hour)) {
+			continue
+		}
+		filtered = append(filtered, pod)
+	}
+	return s.tenant.WithTenant(ctx, orgID, func(ctx context.Context) error {
+		if _, err := s.clusters.GetByID(ctx, clusterID); err != nil {
+			return err
+		}
+		return s.pods.UpsertChunk(ctx, orgID, clusterID, req.SnapshotID, req.ObservedAt, filtered, req.ChunkIndex == req.ChunkCount-1)
+	})
+}
+
+// ListPods returns the latest pod inventory for an authorized organization member.
+func (s *Service) ListPods(ctx context.Context, orgID, userID, clusterID, namespace, phase string) ([]ClusterPod, error) {
+	if s.pods == nil {
+		return nil, apperrors.Internal("pod inventory store is not configured")
+	}
+	if _, err := s.authSvc.AuthorizeOrgRead(ctx, orgID, userID); err != nil {
+		return nil, err
+	}
+	var out []ClusterPod
+	err := s.tenant.WithTenant(ctx, orgID, func(ctx context.Context) error {
+		if _, err := s.clusters.GetByID(ctx, clusterID); err != nil {
+			return err
+		}
+		var err error
+		out, err = s.pods.ListByCluster(ctx, clusterID, namespace, phase)
 		return err
 	})
 	return out, err

@@ -26,6 +26,10 @@ tenant:
   image:
     repository: ghcr.io/bdsplatform/platform/tenant
 
+project:
+  image:
+    repository: ghcr.io/bdsplatform/platform/project
+
 cluster:
   image:
     repository: ghcr.io/bdsplatform/platform/cluster

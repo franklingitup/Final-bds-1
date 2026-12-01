@@ -5,6 +5,7 @@ import type {
   RegistrationToken,
   Heartbeat,
   PaginatedResponse,
+  ClusterPod,
 } from "@/types/api";
 
 export const clustersApi = {
@@ -59,6 +60,17 @@ export const clustersApi = {
   ): Promise<PaginatedResponse<Heartbeat>> {
     return apiClient.get<PaginatedResponse<Heartbeat>>(
       `/v1/organizations/${orgId}/clusters/${clusterId}/heartbeats`,
+      params
+    );
+  },
+
+  async listPods(
+    orgId: string,
+    clusterId: string,
+    params?: { namespace?: string; phase?: string }
+  ): Promise<{ items: ClusterPod[] }> {
+    return apiClient.get<{ items: ClusterPod[] }>(
+      `/v1/organizations/${orgId}/clusters/${clusterId}/pods`,
       params
     );
   },

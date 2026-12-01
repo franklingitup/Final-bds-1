@@ -8,6 +8,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/bdsplatform/platform/backend/libs/authz"
 	apperrors "github.com/bdsplatform/platform/backend/libs/errors"
 )
 
@@ -30,6 +31,9 @@ func RequireAuth(verifier TokenVerifier) fiber.Handler {
 		}
 
 		c.Locals("identity", id)
+		c.SetUserContext(authz.WithPrincipal(c.UserContext(), authz.Principal{
+			UserID: id.UserID, OrgID: id.OrgID, ServiceAccount: id.ServiceAccount, Scopes: id.Scopes,
+		}))
 		return c.Next()
 	}
 }

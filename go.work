@@ -4,4 +4,5 @@ use (
 	./agents/installer-cli
 	./agents/platform-agent
 	./backend
+	./tools/bds
 )

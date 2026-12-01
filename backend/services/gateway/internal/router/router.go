@@ -139,10 +139,10 @@ func New(validator *auth.Validator, revoker *middleware.RevocationChecker, rateL
 // Register mounts all routes onto the Fiber app.
 //
 // Adding a new backend service route?
-//   1. Register it in the service's routes.go (e.g. services/deployment/internal/routes.go).
-//   2. Add a proxy rule in the appropriate register*Routes function below IN THE SAME PR.
-//   3. Add the concrete URL to the corresponding TestGatewayCoverage* test in coverage_test.go.
-//   4. Run: go run ./tools/check-gateway-coverage (from backend/) to verify counts match.
+//  1. Register it in the service's routes.go (e.g. services/deployment/internal/routes.go).
+//  2. Add a proxy rule in the appropriate register*Routes function below IN THE SAME PR.
+//  3. Add the concrete URL to the corresponding TestGatewayCoverage* test in coverage_test.go.
+//  4. Run: go run ./tools/check-gateway-coverage (from backend/) to verify counts match.
 //
 // Skipping step 2 causes a silent 404 for every request to that route — this has
 // happened four times.  The convention and tests above are the automated guard.
@@ -348,6 +348,7 @@ func (r *Router) registerAgentRoutes(v1 fiber.Router) {
 		// Agent heartbeat (cluster service, credential-based via X-Cluster-ID/X-Agent-ID).
 		// This endpoint allows agents to send heartbeats without user JWT.
 		v1.Post("/agent/clusters/:clusterId/heartbeat", svc.Handler())
+		v1.Post("/agent/clusters/:clusterId/pods", svc.Handler())
 	}
 
 	// Agent deployment routes (deployment service, credential-based via X-Cluster-ID/X-Agent-ID).
@@ -392,6 +393,7 @@ func (r *Router) registerClusterRoutes(orgs fiber.Router) {
 	// NOTE: User-facing heartbeat POST removed (SEC-CRIT-03).
 	// Agents use /v1/agent/clusters/:clusterId/heartbeat instead.
 	clusters.Get("/:clusterId/heartbeats", svc.Handler())
+	clusters.Get("/:clusterId/pods", svc.Handler())
 }
 
 // registerDeploymentRoutes mounts deployment service routes.

@@ -170,6 +170,7 @@ func TestIntegration_Observability_CrossTenant(t *testing.T) {
 
 	// Org B tries to fetch org A's dashboard — must not succeed
 	_, err = svcA.GetDashboard(ctx, orgB, user, dash.ID)
+	require.Error(t, err)
 	assert.True(t,
 		apperrors.From(err).Code == apperrors.CodeNotFound ||
 			apperrors.From(err).Code == apperrors.CodeForbidden,

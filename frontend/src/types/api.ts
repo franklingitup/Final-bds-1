@@ -171,6 +171,24 @@ export interface Heartbeat {
   receivedAt: string;
 }
 
+export interface ClusterPod {
+  id: string;
+  organizationId: string;
+  clusterId: string;
+  namespace: string;
+  name: string;
+  phase: string;
+  readyContainers: number;
+  totalContainers: number;
+  restartCount: number;
+  node: string;
+  createdAt: string;
+  ownerKind?: string;
+  ownerName?: string;
+  deploymentId?: string;
+  observedAt: string;
+}
+
 // Secret types
 export interface Secret {
   id: string;

@@ -31,6 +31,11 @@ logShipper:
   # When exceeded, newest pods are prioritized; a warning is logged.
   maxTailedPods: 50
 
+# Cluster-wide pod status inventory (separate from resource metrics collection).
+podInventory:
+  enabled: true
+  interval: "30s"
+
 resources:
   requests:
     cpu: 100m

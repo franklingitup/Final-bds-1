@@ -28,18 +28,18 @@ type Deps struct {
 
 // Service implements notification logic.
 type Service struct {
-	channels      ChannelStore
-	templates     TemplateStore
-	preferences   PreferenceStore
-	notifications NotificationStore
-	deliveries    DeliveryStore
-	dlq           DLQStore
-	webhooks      WebhookStore
-	orgMembers    authz.OrgMemberStore
-	tenant        TenantRunner
-	authSvc       *authz.AuthorizationService
+	channels       ChannelStore
+	templates      TemplateStore
+	preferences    PreferenceStore
+	notifications  NotificationStore
+	deliveries     DeliveryStore
+	dlq            DLQStore
+	webhooks       WebhookStore
+	orgMembers     authz.OrgMemberStore
+	tenant         TenantRunner
+	authSvc        *authz.AuthorizationService
 	templateEngine *TemplateEngine
-	log           *slog.Logger
+	log            *slog.Logger
 }
 
 // NewService creates a new notification service.
@@ -614,6 +614,12 @@ func (s *Service) ProcessRetries(ctx context.Context, limit int) (int, error) {
 }
 
 func (s *Service) processDelivery(ctx context.Context, d *NotificationDelivery) error {
+	return s.tenant.WithTenant(ctx, d.OrgID, func(ctx context.Context) error {
+		return s.processTenantDelivery(ctx, d)
+	})
+}
+
+func (s *Service) processTenantDelivery(ctx context.Context, d *NotificationDelivery) error {
 	// Get notification
 	notif, err := s.notifications.GetByID(ctx, d.NotificationID)
 	if err != nil {

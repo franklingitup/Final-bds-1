@@ -158,6 +158,52 @@ func TestAuthorizeOrgRead_NotMember(t *testing.T) {
 	}
 }
 
+func TestAuthorizeServiceAccount_WithMatchingScope(t *testing.T) {
+	svc := NewAuthorizationService(&fakeTenantRunner{}, newFakeOrgMemberStore(), nil)
+	ctx := WithPrincipal(context.Background(), Principal{
+		UserID: "service-account-1", OrgID: "org-1",
+		ServiceAccount: true, Scopes: []string{string(ActionReadClusters)},
+	})
+
+	role, err := svc.AuthorizeOrgMember(ctx, "org-1", "service-account-1", ActionReadClusters)
+	if err != nil {
+		t.Fatalf("expected service account authorization, got: %v", err)
+	}
+	if role != OrgAdmin {
+		t.Fatalf("role = %q, want %q", role, OrgAdmin)
+	}
+}
+
+func TestAuthorizeServiceAccount_RejectsWrongOrgOrScope(t *testing.T) {
+	svc := NewAuthorizationService(&fakeTenantRunner{}, newFakeOrgMemberStore(), nil)
+	ctx := WithPrincipal(context.Background(), Principal{
+		UserID: "service-account-1", OrgID: "org-1",
+		ServiceAccount: true, Scopes: []string{string(ActionReadClusters)},
+	})
+
+	if _, err := svc.AuthorizeOrgMember(ctx, "org-2", "service-account-1", ActionReadClusters); err == nil {
+		t.Fatal("expected wrong organization to be rejected")
+	}
+	if _, err := svc.AuthorizeOrgMember(ctx, "org-1", "service-account-1", ActionDeploy); err == nil {
+		t.Fatal("expected missing scope to be rejected")
+	}
+}
+
+func TestAuthorizeServiceAccount_WildcardSupportsReadAndProjectActions(t *testing.T) {
+	svc := NewAuthorizationService(&fakeTenantRunner{}, newFakeOrgMemberStore(), nil)
+	ctx := WithPrincipal(context.Background(), Principal{
+		UserID: "service-account-1", OrgID: "org-1",
+		ServiceAccount: true, Scopes: []string{"*"},
+	})
+
+	if _, err := svc.AuthorizeOrgRead(ctx, "org-1", "service-account-1"); err != nil {
+		t.Fatalf("org read: %v", err)
+	}
+	if _, err := svc.AuthorizeProjectMember(ctx, "org-1", "project-1", "service-account-1", ActionDeploy); err != nil {
+		t.Fatalf("project deploy: %v", err)
+	}
+}
+
 func TestAuthorizeProjectMember_ProjectDeveloperCanDeploy(t *testing.T) {
 	orgs := newFakeOrgMemberStore()
 	orgs.addMember("user-1", "org-1", RoleMember, "active")

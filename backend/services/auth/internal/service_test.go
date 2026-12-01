@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,9 +22,14 @@ type fakeTx struct{}
 func (fakeTx) Tx(ctx context.Context, fn database.TxFunc) error { return fn(ctx) }
 
 // fakeOutbox records enqueued envelopes so tests can assert on emitted events.
-type fakeOutbox struct{ records []events.Envelope }
+type fakeOutbox struct {
+	mu      sync.Mutex
+	records []events.Envelope
+}
 
 func (o *fakeOutbox) Enqueue(_ context.Context, e events.Envelope) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	o.records = append(o.records, e)
 	return nil
 }
@@ -33,6 +39,8 @@ func (o *fakeOutbox) FetchUnpublished(context.Context, int) ([]events.OutboxReco
 func (o *fakeOutbox) MarkPublished(context.Context, []string) error { return nil }
 
 func (o *fakeOutbox) find(eventType string) (events.Envelope, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	for _, e := range o.records {
 		if e.Type == eventType {
 			return e, true
@@ -108,6 +116,7 @@ func (f *fakeUserStore) Update(_ context.Context, u *User) error {
 }
 
 type fakeSessionStore struct {
+	mu     sync.RWMutex
 	byHash map[string]*RefreshToken
 	byID   map[string]*RefreshToken
 }
@@ -117,21 +126,29 @@ func newFakeSessionStore() *fakeSessionStore {
 }
 
 func (f *fakeSessionStore) Create(_ context.Context, t *RefreshToken) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	t.ID = uuid.NewString()
 	t.CreatedAt = time.Now()
-	f.byHash[t.TokenHash] = t
-	f.byID[t.ID] = t
+	cp := *t
+	f.byHash[t.TokenHash] = &cp
+	f.byID[t.ID] = &cp
 	return nil
 }
 
 func (f *fakeSessionStore) GetByHash(_ context.Context, hash string) (*RefreshToken, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
 	if t, ok := f.byHash[hash]; ok {
-		return t, nil
+		cp := *t
+		return &cp, nil
 	}
 	return nil, apperrors.NotFound("session")
 }
 
 func (f *fakeSessionStore) Revoke(_ context.Context, id string, replacedBy *string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if t, ok := f.byID[id]; ok && t.RevokedAt == nil {
 		now := time.Now()
 		t.RevokedAt = &now
@@ -141,6 +158,8 @@ func (f *fakeSessionStore) Revoke(_ context.Context, id string, replacedBy *stri
 }
 
 func (f *fakeSessionStore) RevokeAllForUser(_ context.Context, userID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	now := time.Now()
 	for _, t := range f.byID {
 		if t.UserID == userID && t.RevokedAt == nil {

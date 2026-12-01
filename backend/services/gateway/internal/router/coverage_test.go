@@ -67,8 +67,8 @@ func gatewayApp(t *testing.T, stubURL string) *fiber.App {
 	t.Helper()
 	router, err := New(
 		auth.NewValidator(testAuthConfig()),
-		nil,  // no revocation checker
-		nil,  // no rate limiter
+		nil, // no revocation checker
+		nil, // no rate limiter
 		allServicesConfig(stubURL),
 		slog.Default(),
 	)
@@ -141,14 +141,14 @@ func TestGatewayCoverageDeploymentRoutes(t *testing.T) {
 	}
 
 	const (
-		org    = "org-1"
-		proj   = "proj-1"
-		appID  = "app-1"
-		dep    = "dep-1"
-		rel    = "rel-1"
-		env    = "env-1"
-		promo  = "promo-1"
-		clu    = "clu-1"
+		org   = "org-1"
+		proj  = "proj-1"
+		appID = "app-1"
+		dep   = "dep-1"
+		rel   = "rel-1"
+		env   = "env-1"
+		promo = "promo-1"
+		clu   = "clu-1"
 	)
 	base := fmt.Sprintf("/v1/organizations/%s", org)
 
@@ -232,6 +232,8 @@ func TestGatewayCoverageClusterRoutes(t *testing.T) {
 	check("POST", fmt.Sprintf("%s/clusters/%s/tokens", base, clu))
 	check("DELETE", fmt.Sprintf("%s/clusters/%s/tokens/tok-1", base, clu))
 	check("GET", fmt.Sprintf("%s/clusters/%s/heartbeats", base, clu))
+	check("GET", fmt.Sprintf("%s/clusters/%s/pods", base, clu))
+	assertPublicProxied(t, app, "POST", fmt.Sprintf("/v1/agent/clusters/%s/pods", clu))
 }
 
 // TestGatewayCoverageBuildRoutes spot-checks build service routes, including

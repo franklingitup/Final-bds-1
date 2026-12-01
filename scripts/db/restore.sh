@@ -50,6 +50,27 @@ fi
 echo "[restore] Restoring ${DUMP_FILE} -> ${TARGET_URL}"
 echo "[restore] Started at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
+# Create the target database when it does not exist. Keep URL query parameters
+# (for example sslmode) on the maintenance connection.
+TARGET_URL_BASE="${TARGET_URL%%\?*}"
+TARGET_URL_QUERY=""
+if [[ "$TARGET_URL" == *"?"* ]]; then
+  TARGET_URL_QUERY="?${TARGET_URL#*\?}"
+fi
+TARGET_DB="${TARGET_URL_BASE##*/}"
+ADMIN_URL="${TARGET_URL_BASE%/*}/postgres${TARGET_URL_QUERY}"
+
+if [[ -z "$TARGET_DB" || "$TARGET_DB" == "postgres" ]]; then
+  echo "ERROR: refusing to restore into the maintenance database" >&2
+  exit 1
+fi
+
+if ! psql "$ADMIN_URL" -Atc "SELECT 1 FROM pg_database WHERE datname = :'db_name'" \
+    --set=db_name="$TARGET_DB" | grep -qx 1; then
+  echo "[restore] Creating target database ${TARGET_DB}..."
+  createdb --maintenance-db="$ADMIN_URL" "$TARGET_DB"
+fi
+
 # pg_restore with --clean and --if-exists to allow re-running safely
 pg_restore \
   --clean \
@@ -62,7 +83,7 @@ pg_restore \
 
 echo "[restore] Restore complete. Verifying row counts..."
 psql "$TARGET_URL" -c "
-  SELECT schemaname, tablename, n_live_tup::bigint AS rows
+  SELECT schemaname, relname AS tablename, n_live_tup::bigint AS rows
   FROM pg_stat_user_tables
   WHERE n_live_tup > 0
   ORDER BY n_live_tup DESC

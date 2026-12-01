@@ -82,6 +82,9 @@ func (s *AuthorizationService) AuthorizeOrgMember(ctx context.Context, orgID, us
 	if userID == "" {
 		return "", errors.Validation("user ID is required")
 	}
+	if role, handled, err := authorizeServiceAccount(ctx, orgID, userID, action); handled {
+		return role, err
+	}
 
 	var member *OrgMember
 	err := s.tenant.WithTenant(ctx, orgID, func(ctx context.Context) error {
@@ -125,6 +128,9 @@ func (s *AuthorizationService) AuthorizeOrgRead(ctx context.Context, orgID, user
 	}
 	if userID == "" {
 		return "", errors.Validation("user ID is required")
+	}
+	if role, handled, err := authorizeServiceAccount(ctx, orgID, userID, "org:read"); handled {
+		return role, err
 	}
 
 	var member *OrgMember
@@ -171,6 +177,9 @@ func (s *AuthorizationService) AuthorizeProjectMember(ctx context.Context, orgID
 	}
 	if userID == "" {
 		return "", errors.Validation("user ID is required")
+	}
+	if _, handled, err := authorizeServiceAccount(ctx, orgID, userID, action); handled {
+		return "", err
 	}
 
 	var orgMember *OrgMember
@@ -229,6 +238,22 @@ func (s *AuthorizationService) AuthorizeProjectMember(ctx context.Context, orgID
 		return projectMember.Role, nil
 	}
 	return "", nil
+}
+
+func authorizeServiceAccount(ctx context.Context, orgID, userID string, action Action) (OrgRole, bool, error) {
+	principal, ok := PrincipalFromContext(ctx)
+	if !ok || !principal.ServiceAccount {
+		return "", false, nil
+	}
+	if principal.UserID != userID || principal.OrgID == "" || principal.OrgID != orgID {
+		return "", true, errors.Forbidden("service account is not authorized for this organization")
+	}
+	for _, scope := range principal.Scopes {
+		if scope == "*" || scope == string(action) {
+			return OrgAdmin, true, nil
+		}
+	}
+	return "", true, errors.Forbidden("service account token lacks required scope")
 }
 
 // OrgMemberRepo implements OrgMemberStore using PostgreSQL.

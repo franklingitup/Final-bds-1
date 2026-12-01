@@ -4,17 +4,20 @@ package reconciler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"log/slog"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
@@ -111,14 +114,14 @@ func TestIntegration_ReconcileDeployment(t *testing.T) {
 	manager := k8s.NewManager(client, namespace)
 
 	cfg := Config{
-		Interval:    100 * time.Millisecond,
-		StateFile:   filepath.Join(t.TempDir(), "state.json"),
-		AccessToken: "test-token",
-		Namespace:   namespace,
+		Interval:         100 * time.Millisecond,
+		StateFile:        filepath.Join(t.TempDir(), "state.json"),
+		AgentCredentials: controlplane.AgentCredentials{ClusterID: "cluster-1", AgentID: "agent-1"},
+		Namespace:        namespace,
 	}
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	rec := New(cpClient, manager, cfg, "org-1", "cluster-1", log)
+	rec := New(cpClient, manager, cfg, log)
 
 	// Run reconciler for a short time.
 	recCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -190,14 +193,14 @@ func TestIntegration_ReconcileMultipleDeployments(t *testing.T) {
 	manager := k8s.NewManager(client, namespace)
 
 	cfg := Config{
-		Interval:    100 * time.Millisecond,
-		StateFile:   filepath.Join(t.TempDir(), "state.json"),
-		AccessToken: "test-token",
-		Namespace:   namespace,
+		Interval:         100 * time.Millisecond,
+		StateFile:        filepath.Join(t.TempDir(), "state.json"),
+		AgentCredentials: controlplane.AgentCredentials{ClusterID: "cluster-1", AgentID: "agent-1"},
+		Namespace:        namespace,
 	}
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	rec := New(cpClient, manager, cfg, "org-1", "cluster-1", log)
+	rec := New(cpClient, manager, cfg, log)
 
 	recCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -266,14 +269,14 @@ func TestIntegration_UpdateDeployment(t *testing.T) {
 	manager := k8s.NewManager(client, namespace)
 
 	cfg := Config{
-		Interval:    100 * time.Millisecond,
-		StateFile:   filepath.Join(t.TempDir(), "state.json"),
-		AccessToken: "test-token",
-		Namespace:   namespace,
+		Interval:         100 * time.Millisecond,
+		StateFile:        filepath.Join(t.TempDir(), "state.json"),
+		AgentCredentials: controlplane.AgentCredentials{ClusterID: "cluster-1", AgentID: "agent-1"},
+		Namespace:        namespace,
 	}
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	rec := New(cpClient, manager, cfg, "org-1", "cluster-1", log)
+	rec := New(cpClient, manager, cfg, log)
 
 	recCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -327,14 +330,14 @@ func TestIntegration_DeleteOrphanedDeployment(t *testing.T) {
 	cpClient := controlplane.NewClient(server.URL, 10*time.Second)
 
 	cfg := Config{
-		Interval:    100 * time.Millisecond,
-		StateFile:   filepath.Join(t.TempDir(), "state.json"),
-		AccessToken: "test-token",
-		Namespace:   namespace,
+		Interval:         100 * time.Millisecond,
+		StateFile:        filepath.Join(t.TempDir(), "state.json"),
+		AgentCredentials: controlplane.AgentCredentials{ClusterID: "cluster-1", AgentID: "agent-1"},
+		Namespace:        namespace,
 	}
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	rec := New(cpClient, manager, cfg, "org-1", "cluster-1", log)
+	rec := New(cpClient, manager, cfg, log)
 
 	recCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -395,14 +398,14 @@ func TestIntegration_CreateService(t *testing.T) {
 	manager := k8s.NewManager(client, namespace)
 
 	cfg := Config{
-		Interval:    100 * time.Millisecond,
-		StateFile:   filepath.Join(t.TempDir(), "state.json"),
-		AccessToken: "test-token",
-		Namespace:   namespace,
+		Interval:         100 * time.Millisecond,
+		StateFile:        filepath.Join(t.TempDir(), "state.json"),
+		AgentCredentials: controlplane.AgentCredentials{ClusterID: "cluster-1", AgentID: "agent-1"},
+		Namespace:        namespace,
 	}
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	rec := New(cpClient, manager, cfg, "org-1", "cluster-1", log)
+	rec := New(cpClient, manager, cfg, log)
 
 	recCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -415,13 +418,6 @@ func TestIntegration_CreateService(t *testing.T) {
 }
 
 // Helpers
-
-import (
-	"encoding/json"
-	"strings"
-
-	corev1 "k8s.io/api/core/v1"
-)
 
 func mustJSON(v any) string {
 	b, _ := json.Marshal(v)
