@@ -171,6 +171,19 @@ export interface Heartbeat {
   receivedAt: string;
 }
 
+export interface PodContainer {
+  name: string;
+  requestsCpu?: string;
+  requestsMemory?: string;
+  limitsCpu?: string;
+  limitsMemory?: string;
+  restartCount: number;
+  lastTerminationReason?: string;
+  lastExitCode?: number;
+  usageCpuMillicores?: number;
+  usageMemoryBytes?: number;
+}
+
 export interface ClusterPod {
   id: string;
   organizationId: string;
@@ -187,6 +200,10 @@ export interface ClusterPod {
   ownerName?: string;
   deploymentId?: string;
   observedAt: string;
+  /** Per-container requests/limits, last termination, and (when
+   * metrics-server is available) live usage. Omitted/empty when the agent
+   * collected the pod before this field existed. */
+  containers?: PodContainer[];
 }
 
 // Secret types

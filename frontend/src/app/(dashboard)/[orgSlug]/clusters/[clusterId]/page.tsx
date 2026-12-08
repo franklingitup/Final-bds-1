@@ -22,6 +22,7 @@ import { toast } from "@/hooks/use-toast";
 export default function ClusterDetailPage() {
   const params = useParams();
   const clusterId = params.clusterId as string;
+  const orgSlug = params.orgSlug as string;
   const { organization } = useOrganization();
   const orgId = organization?.id || "";
 
@@ -354,6 +355,9 @@ export default function ClusterDetailPage() {
                 phase={podPhase}
                 onNamespaceChange={setPodNamespace}
                 onPhaseChange={setPodPhase}
+                editResourcesHref={(pod) =>
+                  pod.deploymentId ? `/${orgSlug}/deployments/${pod.deploymentId}?tab=config` : undefined
+                }
               />
             </CardContent>
           </Card>

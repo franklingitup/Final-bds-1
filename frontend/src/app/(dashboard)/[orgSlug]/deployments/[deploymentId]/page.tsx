@@ -137,10 +137,13 @@ export default function DeploymentDetailPage() {
   // State for active tab to enable lazy loading of observability data
   const [activeTab, setActiveTab] = React.useState("releases");
   const [selectedLogPod, setSelectedLogPod] = React.useState("");
+  const validTabs = ["releases", "domains", "logs", "pods", "metrics", "config"];
   React.useEffect(() => {
     const query = new URLSearchParams(window.location.search);
-    if (query.get("tab") === "logs") setActiveTab("logs");
+    const tab = query.get("tab");
+    if (tab && validTabs.includes(tab)) setActiveTab(tab);
     setSelectedLogPod(query.get("pod") || "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   
   const { data: logs, isLoading: logsLoading, error: logsError } = useDeploymentLogs(
@@ -620,6 +623,7 @@ export default function DeploymentDetailPage() {
                 error={!!podsQuery.error}
                 onRetry={() => podsQuery.refetch()}
                 deploymentLogsHref={(pod) => `?tab=logs&pod=${encodeURIComponent(pod.name)}`}
+                editResourcesHref={() => "?tab=config"}
               />
             </CardContent>
           </Card>

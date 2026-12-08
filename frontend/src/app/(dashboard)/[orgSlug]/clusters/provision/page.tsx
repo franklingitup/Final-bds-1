@@ -148,8 +148,15 @@ export default function ProvisionClusterPage() {
       provisioningApi.createProvisioningRequest(orgId, data),
     onSuccess: async (data) => {
       setProvisioningRequest(data);
-      // Immediately generate terraform
-      await generateTerraform.mutateAsync(data.id);
+      // Immediately generate terraform. generateTerraform's own onError
+      // already reports/handles failure (toast + refetching the failed
+      // request), so swallow the rejection here to avoid an unhandled
+      // promise rejection on top of that.
+      try {
+        await generateTerraform.mutateAsync(data.id);
+      } catch {
+        // handled by generateTerraform.onError
+      }
     },
     onError: (err: Error) => {
       toast({
@@ -160,19 +167,33 @@ export default function ProvisionClusterPage() {
     },
   });
 
-  // Generate terraform mutation
+  // Generate terraform mutation. Used both for the initial generation and
+  // for the "Retry" action on a request that previously ended up "failed" —
+  // the backend explicitly allows re-generating on a failed request.
   const generateTerraform = useMutation({
     mutationFn: (requestId: string) => provisioningApi.generateTerraform(orgId, requestId),
     onSuccess: (data) => {
       setProvisioningRequest(data);
       setCurrentStep("review");
     },
-    onError: (err: Error) => {
+    onError: async (err: Error, requestId) => {
       toast({
         title: "Failed to generate Terraform",
         description: err.message,
         variant: "destructive",
       });
+      // The request's error response doesn't include the persisted request
+      // state. The backend marks the request "failed" with the real error
+      // message even though this call rejected, so fetch that authoritative
+      // state and show it (with a Retry action) instead of leaving the user
+      // stuck on an unchanged "config" step with only a toast.
+      try {
+        const latest = await provisioningApi.getProvisioningRequest(orgId, requestId);
+        setProvisioningRequest(latest);
+      } catch {
+        // Ignore — fall back to toast-only error reporting.
+      }
+      setCurrentStep("review");
     },
   });
 
@@ -270,6 +291,13 @@ export default function ProvisionClusterPage() {
     );
   };
 
+  // Must not be allowed to proceed from "review" to "confirm" while the
+  // request is "failed" (no Terraform config was actually generated) — the
+  // user must hit Retry and succeed first.
+  const canProceedFromReview = () => {
+    return !!provisioningRequest?.terraformConfig && provisioningRequest.status !== RequestStatus.FAILED;
+  };
+
   // Step navigation
   const goToStep = (step: WizardStep) => {
     const currentIndex = STEPS.findIndex((s) => s.id === currentStep);
@@ -305,7 +333,9 @@ export default function ProvisionClusterPage() {
         }
         break;
       case "review":
-        setCurrentStep("confirm");
+        if (canProceedFromReview()) {
+          setCurrentStep("confirm");
+        }
         break;
       case "confirm":
         if (provisioningRequest) {
@@ -872,10 +902,38 @@ export default function ProvisionClusterPage() {
                 </div>
               </div>
 
-              {/* Terraform Config */}
+              {/* Terraform Config / Failure state */}
               <div className="space-y-2">
                 <Label>Generated Terraform Configuration</Label>
-                {provisioningRequest.terraformConfig ? (
+                {provisioningRequest.status === RequestStatus.FAILED ? (
+                  <div className="p-4 bg-red-50 border border-red-200 rounded-lg flex items-start gap-3 dark:bg-red-950 dark:border-red-800">
+                    <AlertTriangle className="h-5 w-5 text-red-600 mt-0.5 shrink-0" />
+                    <div className="flex-1 space-y-2">
+                      <p className="font-medium text-red-800 dark:text-red-200">
+                        Terraform generation failed
+                      </p>
+                      <p className="text-sm text-red-700 dark:text-red-300 font-mono break-words">
+                        {provisioningRequest.errorMessage || "Unknown error"}
+                      </p>
+                      <p className="text-xs text-red-700/80 dark:text-red-300/80">
+                        This request was saved as <strong>failed</strong> — nothing was retried
+                        automatically. Fix the underlying issue (for example, validate or replace
+                        the cloud credential in Settings) and retry below.
+                      </p>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => generateTerraform.mutate(provisioningRequest.id)}
+                        disabled={generateTerraform.isPending}
+                      >
+                        {generateTerraform.isPending && (
+                          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        )}
+                        Retry
+                      </Button>
+                    </div>
+                  </div>
+                ) : provisioningRequest.terraformConfig ? (
                   <pre className="p-4 bg-slate-950 text-slate-50 rounded-lg overflow-auto max-h-[400px] text-xs font-mono">
                     {provisioningRequest.terraformConfig}
                   </pre>
@@ -954,7 +1012,10 @@ export default function ProvisionClusterPage() {
             <ArrowLeft className="mr-2 h-4 w-4" />
             Back
           </Button>
-          <Button onClick={handleNext} disabled={isLoading}>
+          <Button
+            onClick={handleNext}
+            disabled={isLoading || (currentStep === "review" && !canProceedFromReview())}
+          >
             {isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
             {currentStep === "confirm" ? (
               <>

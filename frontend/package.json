@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "test:unit": "node --test src/lib/image-reference.test.ts src/lib/source-deployment.test.ts",
+    "test:unit": "node --test src/lib/image-reference.test.ts src/lib/source-deployment.test.ts src/lib/k8s-resources.test.ts",
     "type-check": "tsc --noEmit",
     "check:api-paths": "node scripts/check-api-paths.js"
   },
