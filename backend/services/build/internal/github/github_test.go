@@ -4,6 +4,38 @@ import (
 	"testing"
 )
 
+// TestDefaultOAuthScopesAreMinimal pins the default OAuth scope list down
+// to exactly what the client actually uses. It fails loudly (listing the
+// extra scope) if anyone widens the default again without updating this
+// test and this comment -- "read:user" was deliberately dropped because no
+// method in client.go that needs it (GetAuthenticatedUser / ValidateToken)
+// is called anywhere in this service.
+func TestDefaultOAuthScopesAreMinimal(t *testing.T) {
+	svc, err := NewService(ServiceConfig{}, Deps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := svc.cfg.DefaultScopes
+	want := []string{"repo", "admin:repo_hook"}
+	if len(got) != len(want) {
+		t.Fatalf("DefaultScopes = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("DefaultScopes = %v, want %v", got, want)
+		}
+	}
+
+	for _, unwanted := range []string{"read:user", "user", "user:email"} {
+		for _, s := range got {
+			if s == unwanted {
+				t.Errorf("DefaultScopes unexpectedly still requests %q, which nothing in this service's client reads", unwanted)
+			}
+		}
+	}
+}
+
 func TestHashToken(t *testing.T) {
 	tests := []struct {
 		name  string

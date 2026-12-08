@@ -483,6 +483,9 @@ func (s *Service) GenerateTerraform(ctx context.Context, orgID, userID, requestI
 		Networking:  persistedConfig.Networking,
 		Addons:      persistedConfig.Addons,
 	}
+	// gcpProjectID is resolved below (GCP branch) before Backend is
+	// computed, since the GCS bucket naming convention incorporates it.
+	var gcpProjectIDForBackend string
 
 	// Set provider-specific config
 	networking := persistedConfig.Networking
@@ -526,7 +529,15 @@ func (s *Service) GenerateTerraform(ctx context.Context, orgID, userID, requestI
 			PrivateCluster: networking.PrivateCluster,
 			MasterIPv4CIDR: "172.16.0.0/28",
 		}
+		gcpProjectIDForBackend = gcpCreds.ProjectID
 	}
+
+	// Always generate a remote-state backend block -- state must never be
+	// left local-only (see ComputeBackendConfig for why the names are
+	// derived deterministically: re-generating for the same cluster, e.g.
+	// on an upgrade, must resolve to the exact same backend so terraform
+	// init finds the existing state rather than starting a parallel one).
+	tfCfg.Backend = ComputeBackendConfig(req.Provider, orgID, req.Name, req.Region, gcpProjectIDForBackend)
 
 	generated, err := s.tfGenerator.Generate(req.Provider, tfCfg)
 	if err != nil {

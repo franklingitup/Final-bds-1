@@ -92,7 +92,29 @@ func NewService(cfg ServiceConfig, d Deps) (*Service, error) {
 	}
 
 	if cfg.DefaultScopes == nil {
-		cfg.DefaultScopes = []string{"repo", "read:user", "admin:repo_hook"}
+		// "repo" is required for read access to PRIVATE repositories --
+		// classic GitHub OAuth has no narrower scope that can read
+		// private repo contents/branches/commits, which GetRepository,
+		// ListUserRepositories, ListOrgRepositories, ListBranches and
+		// ListCommits in client.go all depend on (Repository.Private is
+		// a real, surfaced field -- this integration supports connecting
+		// private repos, not just public ones).
+		//
+		// "admin:repo_hook" is required because Service.DeleteWebhook
+		// (service.go) really does call client.DeleteWebhook, and only
+		// admin:repo_hook (not the narrower write:repo_hook) grants
+		// permission to delete a repository webhook.
+		//
+		// "read:user" was previously requested here but is dropped: no
+		// code anywhere in this service calls GetAuthenticatedUser or
+		// ValidateToken (the only two methods that hit GET /user), and
+		// nothing reads User.Email (the one field that scope actually
+		// gates) -- so it was being granted for a capability the
+		// integration never uses. If a future feature needs to show the
+		// connecting user's GitHub profile, add it back then; until that
+		// code exists, requesting it is excess access with no
+		// corresponding behavior to justify it.
+		cfg.DefaultScopes = []string{"repo", "admin:repo_hook"}
 	}
 
 	client := NewClient(ClientConfig{

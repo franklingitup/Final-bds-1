@@ -383,10 +383,13 @@ func generateInstallScript(platformURL, sessionID string) string {
 #   1. Validates prerequisites (curl, jq, terraform/tofu, kubectl, cloud CLI)
 #   2. Fetches the installer bundle from the platform
 #   3. Writes Terraform configuration files
-#   4. Runs terraform init and terraform apply
-#   5. Configures kubectl access to the new cluster
-#   6. Installs the BDS Platform agent
-#   7. Waits for agent registration
+#   4. Ensures the remote state backend (S3+DynamoDB / Azure storage
+#      account+container / GCS bucket) exists, creating it if needed
+#   5. Runs terraform init (migrating any pre-existing local state into the
+#      remote backend non-interactively) and terraform apply
+#   6. Configures kubectl access to the new cluster
+#   7. Installs the BDS Platform agent
+#   8. Waits for agent registration
 
 set -e
 
@@ -637,15 +640,135 @@ write_terraform_files() {
     log_success "Terraform files written to ${WORK_DIR}"
 }
 
+# --- Ensure the remote state backend exists ---
+#
+# The generated main.tf contains a real "backend" block (S3+DynamoDB for
+# AWS, a storage account+container for Azure, or a GCS bucket for GCP).
+# That bucket/table is a documented prerequisite of "terraform init" --
+# Terraform cannot create the very bucket it is about to store its own
+# state in as part of the same apply (that's a bootstrapping problem), so
+# this function creates it out-of-band, idempotently, before init runs. If
+# your organization's IAM policy does not allow this installer to create
+# these resources itself, pre-create them with the exact names logged below
+# and re-run the installer; the create calls are no-ops when they already
+# exist.
+#
+# All backend parameters are read directly out of the files already
+# written by write_terraform_files() -- the committed main.tf's literal
+# backend block, and the terraform.tfvars.json's "region" field -- so there
+# is a single source of truth and no risk of this function's idea of the
+# bucket name drifting from what main.tf actually points "terraform init"
+# at.
+ensure_state_backend() {
+    log_info "Ensuring remote Terraform state backend exists..."
+
+    case "${PROVIDER}" in
+        aws)
+            BACKEND_BUCKET=$(grep -A6 'backend "s3"' main.tf | grep 'bucket' | sed -E 's/.*= *"([^"]+)".*/\1/')
+            BACKEND_REGION=$(grep -A6 'backend "s3"' main.tf | grep -E '^\s*region' | sed -E 's/.*= *"([^"]+)".*/\1/')
+            BACKEND_TABLE=$(grep -A6 'backend "s3"' main.tf | grep 'dynamodb_table' | sed -E 's/.*= *"([^"]+)".*/\1/')
+            log_info "backend: s3://${BACKEND_BUCKET} (region ${BACKEND_REGION}), lock table ${BACKEND_TABLE}"
+
+            if aws s3api head-bucket --bucket "${BACKEND_BUCKET}" >/dev/null 2>&1; then
+                log_info "state bucket already exists"
+            else
+                log_info "creating state bucket..."
+                if [ "${BACKEND_REGION}" = "us-east-1" ]; then
+                    aws s3api create-bucket --bucket "${BACKEND_BUCKET}" --region "${BACKEND_REGION}" ||
+                        die "Failed to create S3 state bucket ${BACKEND_BUCKET}"
+                else
+                    aws s3api create-bucket --bucket "${BACKEND_BUCKET}" --region "${BACKEND_REGION}" \
+                        --create-bucket-configuration LocationConstraint="${BACKEND_REGION}" ||
+                        die "Failed to create S3 state bucket ${BACKEND_BUCKET}"
+                fi
+                aws s3api put-bucket-versioning --bucket "${BACKEND_BUCKET}" \
+                    --versioning-configuration Status=Enabled
+                aws s3api put-bucket-encryption --bucket "${BACKEND_BUCKET}" \
+                    --server-side-encryption-configuration \
+                    '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+                aws s3api put-public-access-block --bucket "${BACKEND_BUCKET}" \
+                    --public-access-block-configuration \
+                    BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+            fi
+
+            if aws dynamodb describe-table --table-name "${BACKEND_TABLE}" >/dev/null 2>&1; then
+                log_info "lock table already exists"
+            else
+                log_info "creating DynamoDB lock table..."
+                aws dynamodb create-table --table-name "${BACKEND_TABLE}" \
+                    --attribute-definitions AttributeName=LockID,AttributeType=S \
+                    --key-schema AttributeName=LockID,KeyType=HASH \
+                    --billing-mode PAY_PER_REQUEST ||
+                    die "Failed to create DynamoDB lock table ${BACKEND_TABLE}"
+                aws dynamodb wait table-exists --table-name "${BACKEND_TABLE}"
+            fi
+            ;;
+        azure)
+            BACKEND_RG=$(grep -A6 'backend "azurerm"' main.tf | grep 'resource_group_name' | sed -E 's/.*= *"([^"]+)".*/\1/')
+            BACKEND_SA=$(grep -A6 'backend "azurerm"' main.tf | grep 'storage_account_name' | sed -E 's/.*= *"([^"]+)".*/\1/')
+            BACKEND_CONTAINER=$(grep -A6 'backend "azurerm"' main.tf | grep 'container_name' | sed -E 's/.*= *"([^"]+)".*/\1/')
+            BACKEND_REGION=$(echo "${TERRAFORM_VARS}" | jq -r '.region')
+            log_info "backend: ${BACKEND_SA}/${BACKEND_CONTAINER} in resource group ${BACKEND_RG} (region ${BACKEND_REGION})"
+
+            az group show --name "${BACKEND_RG}" >/dev/null 2>&1 ||
+                az group create --name "${BACKEND_RG}" --location "${BACKEND_REGION}" >/dev/null ||
+                die "Failed to create resource group ${BACKEND_RG}"
+
+            if az storage account show --name "${BACKEND_SA}" --resource-group "${BACKEND_RG}" >/dev/null 2>&1; then
+                log_info "state storage account already exists"
+            else
+                log_info "creating state storage account..."
+                az storage account create --name "${BACKEND_SA}" --resource-group "${BACKEND_RG}" \
+                    --location "${BACKEND_REGION}" --sku Standard_LRS --kind StorageV2 \
+                    --https-only true --min-tls-version TLS1_2 >/dev/null ||
+                    die "Failed to create storage account ${BACKEND_SA}"
+            fi
+
+            az storage container show --name "${BACKEND_CONTAINER}" --account-name "${BACKEND_SA}" \
+                --auth-mode login >/dev/null 2>&1 ||
+                az storage container create --name "${BACKEND_CONTAINER}" --account-name "${BACKEND_SA}" \
+                    --auth-mode login >/dev/null ||
+                die "Failed to create blob container ${BACKEND_CONTAINER}"
+            ;;
+        gcp)
+            BACKEND_BUCKET=$(grep -A4 'backend "gcs"' main.tf | grep 'bucket' | sed -E 's/.*= *"([^"]+)".*/\1/')
+            BACKEND_REGION=$(echo "${TERRAFORM_VARS}" | jq -r '.region')
+            log_info "backend: gs://${BACKEND_BUCKET} (region ${BACKEND_REGION})"
+
+            if gsutil ls -b "gs://${BACKEND_BUCKET}" >/dev/null 2>&1; then
+                log_info "state bucket already exists"
+            else
+                log_info "creating state bucket..."
+                gsutil mb -p "${GOOGLE_PROJECT}" -l "${BACKEND_REGION}" -b on "gs://${BACKEND_BUCKET}" ||
+                    die "Failed to create GCS state bucket ${BACKEND_BUCKET}"
+                gsutil versioning set on "gs://${BACKEND_BUCKET}"
+            fi
+            ;;
+    esac
+
+    log_success "Remote state backend ready"
+}
+
 # --- Run terraform ---
 run_terraform() {
     cd "${WORK_DIR}"
 
+    ensure_state_backend
+
     # Step 1: terraform init
     log_info "Running terraform init..."
     report_step 1 "running" "" ""
-    
-    init_output=$("${TERRAFORM_BIN}" init -input=false 2>&1) || {
+
+    # -migrate-state tells Terraform to carry over any state from a
+    # PREVIOUSLY configured backend (e.g. this directory was provisioned
+    # before remote backends existed, so it still has a local
+    # terraform.tfstate on disk) into the backend block now present in
+    # main.tf. -force-copy answers the "do you want to copy existing state
+    # to the new backend?" prompt with yes non-interactively, since this
+    # script has no TTY to prompt on. When there is no pre-existing state
+    # to migrate (the common case: a brand new cluster), both flags are
+    # simply no-ops and init behaves exactly like a normal first-time init.
+    init_output=$("${TERRAFORM_BIN}" init -input=false -migrate-state -force-copy 2>&1) || {
         report_step 1 "failed" "${init_output}" "terraform init failed"
         die "Terraform init failed:\n${init_output}"
     }

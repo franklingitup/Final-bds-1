@@ -462,6 +462,7 @@ func TestGeneratedTerraformParses(t *testing.T) {
 				NodePools:   []NodePool{{Name: "default", MachineType: "t3.medium", MinNodes: 1, MaxNodes: 2, DesiredNodes: 1}},
 				Addons:      []ClusterAddon{{Name: "vpc-cni", Enabled: true}},
 				AWS:         &AWSConfig{VPCCidr: "10.0.0.0/16", ServiceCidr: "10.96.0.0/12"},
+				Backend:     ComputeBackendConfig(ProviderAWS, "org-aws-parse", "parse-aws", "us-east-1", ""),
 			},
 		},
 		{
@@ -472,6 +473,7 @@ func TestGeneratedTerraformParses(t *testing.T) {
 				Region:      "eastus",
 				NodePools:   []NodePool{{Name: "default", MachineType: "Standard_D2s_v3", MinNodes: 1, MaxNodes: 2, DesiredNodes: 1}},
 				Azure:       &AzureConfig{ResourceGroup: "parse-rg", VNetCidr: "10.0.0.0/16", PodCidr: "10.244.0.0/16", ServiceCidr: "10.96.0.0/12", DNSPrefix: "parse"},
+				Backend:     ComputeBackendConfig(ProviderAzure, "org-azure-parse", "parse-azure", "eastus", ""),
 			},
 		},
 		{
@@ -482,6 +484,7 @@ func TestGeneratedTerraformParses(t *testing.T) {
 				Region:      "us-central1",
 				NodePools:   []NodePool{{Name: "default", MachineType: "e2-medium", MinNodes: 1, MaxNodes: 2, DesiredNodes: 1}},
 				GCP:         &GCPConfig{ProjectID: "project", SubnetCidr: "10.0.0.0/20", PodCidr: "10.1.0.0/16", ServiceCidr: "10.2.0.0/20", MasterIPv4CIDR: "172.16.0.0/28"},
+				Backend:     ComputeBackendConfig(ProviderGCP, "org-gcp-parse", "parse-gcp", "us-central1", "project"),
 			},
 		},
 	}
@@ -498,8 +501,253 @@ func TestGeneratedTerraformParses(t *testing.T) {
 			if output, err := command.CombinedOutput(); err != nil {
 				t.Fatalf("generated Terraform does not parse: %v\n%s", err, output)
 			}
+			if tt.config.Backend == nil {
+				t.Fatal("test setup error: Backend must be set for this table")
+			}
+			if !strings.Contains(generated.MainTF, `backend "`) {
+				t.Errorf("expected a backend block in generated MainTF for %s, got:\n%s", tt.name, generated.MainTF)
+			}
 		})
 	}
+}
+
+// TestTerraformGenerator_RemoteBackend renders and prints the full backend
+// block for each provider (via `go test -v`), as real, inspectable evidence
+// of exactly what gets generated -- not just an assertion that a backend
+// block exists somewhere.
+func TestTerraformGenerator_RemoteBackend(t *testing.T) {
+	generator := NewTerraformGenerator()
+
+	cases := []struct {
+		provider string
+		cfg      TerraformConfig
+	}{
+		{
+			provider: ProviderAWS,
+			cfg: TerraformConfig{
+				ClusterName: "prod-aws",
+				Region:      "us-east-1",
+				NodePools:   []NodePool{{Name: "default", MachineType: "t3.medium", MinNodes: 1, MaxNodes: 3, DesiredNodes: 2}},
+				AWS:         &AWSConfig{VPCCidr: "10.0.0.0/16", ServiceCidr: "10.96.0.0/12"},
+				Backend:     ComputeBackendConfig(ProviderAWS, "11111111-1111-1111-1111-111111111111", "prod-aws", "us-east-1", ""),
+			},
+		},
+		{
+			provider: ProviderAzure,
+			cfg: TerraformConfig{
+				ClusterName: "prod-azure",
+				Region:      "eastus",
+				NodePools:   []NodePool{{Name: "default", MachineType: "Standard_D2s_v3", MinNodes: 1, MaxNodes: 3, DesiredNodes: 2}},
+				Azure:       &AzureConfig{ResourceGroup: "prod-azure-rg", VNetCidr: "10.0.0.0/16", PodCidr: "10.244.0.0/16", ServiceCidr: "10.96.0.0/12", DNSPrefix: "prod-azure"},
+				Backend:     ComputeBackendConfig(ProviderAzure, "11111111-1111-1111-1111-111111111111", "prod-azure", "eastus", ""),
+			},
+		},
+		{
+			provider: ProviderGCP,
+			cfg: TerraformConfig{
+				ClusterName: "prod-gcp",
+				Region:      "us-central1",
+				NodePools:   []NodePool{{Name: "default", MachineType: "e2-medium", MinNodes: 1, MaxNodes: 3, DesiredNodes: 2}},
+				GCP:         &GCPConfig{ProjectID: "acme-prod-123456", SubnetCidr: "10.0.0.0/20", PodCidr: "10.1.0.0/16", ServiceCidr: "10.2.0.0/20", MasterIPv4CIDR: "172.16.0.0/28"},
+				Backend:     ComputeBackendConfig(ProviderGCP, "11111111-1111-1111-1111-111111111111", "prod-gcp", "us-central1", "acme-prod-123456"),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.provider, func(t *testing.T) {
+			generated, err := generator.Generate(tc.provider, tc.cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Print just the terraform{} block (backend + required_providers),
+			// which is the part this task is about.
+			start := strings.Index(generated.MainTF, "terraform {")
+			end := strings.Index(generated.MainTF[start:], "\n}\n") + start + len("\n}\n")
+			t.Logf("=== %s: rendered terraform{} block ===\n%s", tc.provider, generated.MainTF[start:end])
+
+			// Re-running ComputeBackendConfig for the SAME org+cluster must
+			// be byte-for-byte identical -- this is what makes "terraform
+			// init" find existing state on a later upgrade run instead of
+			// starting a disconnected, parallel state file.
+			gcpProjectID := ""
+			if tc.cfg.GCP != nil {
+				gcpProjectID = tc.cfg.GCP.ProjectID
+			}
+			again := ComputeBackendConfig(tc.provider, "11111111-1111-1111-1111-111111111111", tc.cfg.ClusterName, tc.cfg.Region, gcpProjectID)
+			if *again != *tc.cfg.Backend {
+				t.Errorf("%s: ComputeBackendConfig is not deterministic across calls:\n%+v\n%+v", tc.provider, again, tc.cfg.Backend)
+			}
+		})
+	}
+}
+
+// knownSecretIndicators lists field names and realistic-but-fake secret
+// values that must NEVER appear in generated Terraform output. Field names
+// cover every credential field across AWSCredentials, AzureCredentials and
+// GCPCredentials (domain.go) in both their JSON-tag and Go-identifier
+// spellings, in case a future change serializes a credential struct (or
+// part of one) directly instead of only ever extracting a handful of
+// non-secret identifiers (like GCP's ProjectID) the way service.go's
+// GenerateTerraform does today.
+var knownSecretIndicators = []string{
+	// AWSCredentials
+	"secretAccessKey", "SecretAccessKey",
+	"sessionToken", "SessionToken",
+	// AzureCredentials
+	"clientSecret", "ClientSecret",
+	// GCPCredentials
+	"serviceAccountJson", "ServiceAccountJSON",
+	"private_key", "privateKey", "PrivateKey",
+}
+
+// scanForSecrets returns every known-secret indicator (field name or
+// literal value) found anywhere in the given generated-Terraform text
+// blobs. An empty slice means none were found.
+func scanForSecrets(indicators []string, blobs ...string) []string {
+	var found []string
+	for _, indicator := range indicators {
+		for _, blob := range blobs {
+			if strings.Contains(blob, indicator) {
+				found = append(found, indicator)
+				break
+			}
+		}
+	}
+	return found
+}
+
+// TestGeneratedTerraformContainsNoSecrets proves that terraform.tfvars.json
+// and every other file in the generated export set (main.tf, variables.tf,
+// outputs.tf) contain no credential material, for all three providers.
+//
+// It builds each TerraformConfig exactly the way service.go's
+// GenerateTerraform does -- including constructing the real
+// AWSCredentials/AzureCredentials/GCPCredentials structs with realistic
+// fake secret values, the same structs that come back from decrypting a
+// stored cloud credential -- and confirms that even though these structs
+// exist in scope right next to the TerraformConfig construction, none of
+// their secret fields leak into it (only GCP's non-secret ProjectID is
+// ever copied across, matching service.go lines ~519-533).
+func TestGeneratedTerraformContainsNoSecrets(t *testing.T) {
+	generator := NewTerraformGenerator()
+
+	// Realistic fake credentials, decrypted the way service.go would
+	// decrypt them from a stored cloud_credentials row. These exact
+	// values must never show up in generated output.
+	awsCreds := AWSCredentials{
+		AccessKeyID:     "AKIAFAKE1234567890EX",
+		SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiFAKEKEY99Z",
+		SessionToken:    "FwoFAKESESSIONTOKENVALUE1234567890abcdef",
+	}
+	azureCreds := AzureCredentials{
+		SubscriptionID: "11111111-2222-3333-4444-555555555555",
+		TenantID:       "66666666-7777-8888-9999-000000000000",
+		ClientID:       "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+		ClientSecret:   "fake.Azure_Client~Secret-Value_9f8e7d6c5b4a",
+	}
+	gcpServiceAccountJSON := `{"type":"service_account","project_id":"acme-prod-123456","private_key_id":"fakekeyid123","private_key":"-----BEGIN PRIVATE KEY-----\nMIIFAKEKEYDATA1234567890abcdefgh\n-----END PRIVATE KEY-----\n","client_email":"sa@acme-prod-123456.iam.gserviceaccount.com"}`
+	gcpCreds := GCPCredentials{
+		ProjectID:          "acme-prod-123456",
+		ServiceAccountJSON: gcpServiceAccountJSON,
+	}
+
+	cases := []struct {
+		provider string
+		cfg      TerraformConfig
+	}{
+		{
+			provider: ProviderAWS,
+			// AWS has no identifiers worth copying out of awsCreds at all
+			// -- service.go's AWS branch never reads from the decrypted
+			// credential. awsCreds above exists only to prove, via the
+			// scan below, that having it in scope changes nothing.
+			cfg: TerraformConfig{
+				ClusterName: "prod-aws",
+				Region:      "us-east-1",
+				NodePools:   []NodePool{{Name: "default", MachineType: "t3.medium", MinNodes: 1, MaxNodes: 3, DesiredNodes: 2}},
+				AWS:         &AWSConfig{VPCCidr: "10.0.0.0/16", ServiceCidr: "10.96.0.0/12"},
+				Backend:     ComputeBackendConfig(ProviderAWS, "11111111-1111-1111-1111-111111111111", "prod-aws", "us-east-1", ""),
+			},
+		},
+		{
+			provider: ProviderAzure,
+			cfg: TerraformConfig{
+				ClusterName: "prod-azure",
+				Region:      "eastus",
+				NodePools:   []NodePool{{Name: "default", MachineType: "Standard_D2s_v3", MinNodes: 1, MaxNodes: 3, DesiredNodes: 2}},
+				Azure:       &AzureConfig{ResourceGroup: "prod-azure-rg", VNetCidr: "10.0.0.0/16", PodCidr: "10.244.0.0/16", ServiceCidr: "10.96.0.0/12", DNSPrefix: "prod-azure"},
+				Backend:     ComputeBackendConfig(ProviderAzure, "11111111-1111-1111-1111-111111111111", "prod-azure", "eastus", ""),
+			},
+		},
+		{
+			provider: ProviderGCP,
+			cfg: TerraformConfig{
+				ClusterName: "prod-gcp",
+				Region:      "us-central1",
+				NodePools:   []NodePool{{Name: "default", MachineType: "e2-medium", MinNodes: 1, MaxNodes: 3, DesiredNodes: 2}},
+				// Mirrors service.go: only gcpCreds.ProjectID (not a
+				// secret) is copied into GCPConfig.
+				GCP:     &GCPConfig{ProjectID: gcpCreds.ProjectID, SubnetCidr: "10.0.0.0/20", PodCidr: "10.1.0.0/16", ServiceCidr: "10.2.0.0/20", MasterIPv4CIDR: "172.16.0.0/28"},
+				Backend: ComputeBackendConfig(ProviderGCP, "11111111-1111-1111-1111-111111111111", "prod-gcp", "us-central1", gcpCreds.ProjectID),
+			},
+		},
+	}
+
+	// Fake secret VALUES (not just field names) that must not leak,
+	// regardless of what key they'd be stored under.
+	secretValues := []string{
+		awsCreds.SecretAccessKey, awsCreds.SessionToken,
+		azureCreds.ClientSecret,
+		gcpCreds.ServiceAccountJSON, "-----BEGIN PRIVATE KEY-----",
+	}
+	allIndicators := append(append([]string{}, knownSecretIndicators...), secretValues...)
+
+	for _, tc := range cases {
+		t.Run(tc.provider, func(t *testing.T) {
+			generated, err := generator.Generate(tc.provider, tc.cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tfVarsJSON, err := json.Marshal(generated.TFVars)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Real generated example, for inspection (the "show a real
+			// generated example" requirement).
+			t.Logf("=== %s: generated terraform.tfvars.json ===\n%s", tc.provider, string(tfVarsJSON))
+
+			if violations := scanForSecrets(allIndicators, generated.MainTF, generated.VariablesTF, generated.OutputsTF, string(tfVarsJSON)); len(violations) > 0 {
+				t.Errorf("%s: found known-secret indicator(s) in generated Terraform export set: %v", tc.provider, violations)
+			}
+		})
+	}
+
+	// The scan above is only meaningful if it is actually capable of
+	// failing. Prove that here: deliberately put a real secret value into
+	// a field (ClusterName) that legitimately flows into main.tf (it's
+	// rendered verbatim, e.g. into `cluster_name = "{{.ClusterName}}"`
+	// and AWS resource tags), and confirm scanForSecrets reports it. This
+	// does not fail the test itself -- it only fails via t.Fatal if the
+	// scanner turns out to be a no-op.
+	t.Run("scanner_detects_a_real_injected_secret", func(t *testing.T) {
+		leaky := TerraformConfig{
+			ClusterName: "leak-" + azureCreds.ClientSecret,
+			Region:      "us-east-1",
+			NodePools:   []NodePool{{Name: "default", MachineType: "t3.medium", MinNodes: 1, MaxNodes: 1, DesiredNodes: 1}},
+			AWS:         &AWSConfig{VPCCidr: "10.0.0.0/16", ServiceCidr: "10.96.0.0/12"},
+		}
+		generated, err := generator.Generate(ProviderAWS, leaky)
+		if err != nil {
+			t.Fatal(err)
+		}
+		violations := scanForSecrets(allIndicators, generated.MainTF, generated.VariablesTF, generated.OutputsTF)
+		if len(violations) == 0 {
+			t.Fatal("scanner failed to detect a secret value deliberately injected via Tags -- the no-secrets test above would not actually catch a real leak")
+		}
+		t.Logf("scanner correctly detected injected secret: %v", violations)
+	})
 }
 
 func TestGeneratedTerraformValidates(t *testing.T) {
