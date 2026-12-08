@@ -41,3 +41,6 @@ logs/
 !.vscode/extensions.json
 
 backend/dev/
+
+tools/smoke/*.exe
+*.exe

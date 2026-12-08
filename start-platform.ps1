@@ -28,9 +28,45 @@ $gateway = [PSCustomObject]@{ Port = 8080; Name = "gateway" }
 
 Write-Host "=== BDS Platform: starting everything ===" -ForegroundColor Cyan
 
+# --- 0. Refuse to start a service whose port is already occupied ---
+# This is the single source of truth for how services are started (each one
+# runs via `go run`, piping its own output into logs\<service>.log). If a
+# port is already bound - e.g. by a manually-built debug binary from a prior
+# troubleshooting session - starting a second process on it would either fail
+# outright or, worse, silently leave two processes alive where only the
+# stray one is actually answering traffic while nothing writes to the real
+# log file anymore. Fail loudly instead and tell the operator exactly what
+# to kill.
+Write-Host ""
+Write-Host "[0/4] Checking for stray processes already holding service ports..." -ForegroundColor Yellow
+$allPorts = @($gateway) + $services
+$blocked = @()
+foreach ($s in $allPorts) {
+    $conn = Get-NetTCPConnection -LocalPort $s.Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($conn) {
+        $proc = Get-Process -Id $conn.OwningProcess -ErrorAction SilentlyContinue
+        $procDesc = if ($proc) { "$($proc.ProcessName) (PID $($proc.Id), $($proc.Path))" } else { "PID $($conn.OwningProcess)" }
+        Write-Host ("  :{0,-5} {1,-15} already held by {2}" -f $s.Port, $s.Name, $procDesc) -ForegroundColor Red
+        $blocked += [PSCustomObject]@{ Name = $s.Name; Port = $s.Port; Process = $procDesc }
+    }
+}
+if ($blocked.Count -gt 0) {
+    Write-Host ""
+    Write-Host "Refusing to start: the port(s) above are already in use by a process this" -ForegroundColor Red
+    Write-Host "script did not start (most likely a manually-run debug binary from an" -ForegroundColor Red
+    Write-Host "earlier troubleshooting session). Stop those processes first, e.g.:" -ForegroundColor Red
+    foreach ($b in $blocked) {
+        Write-Host ("  Stop-Process -Id <pid-for-{0}> -Force" -f $b.Name) -ForegroundColor Red
+    }
+    Write-Host "Then re-run this script so every service - and its logs\*.log file - comes" -ForegroundColor Red
+    Write-Host "from the same, single startup path." -ForegroundColor Red
+    exit 1
+}
+Write-Host "No stray processes found on any service port." -ForegroundColor Green
+
 # --- 1. Infra ---
 Write-Host ""
-Write-Host "[1/3] Checking docker-compose infra..." -ForegroundColor Yellow
+Write-Host "[1/4] Checking docker-compose infra..." -ForegroundColor Yellow
 Push-Location $repo
 $running = docker compose ps --status running -q 2>$null
 if (-not $running) {
@@ -58,7 +94,7 @@ function Build-ServiceCommand {
 
 # --- 2. Backend services ---
 Write-Host ""
-Write-Host "[2/3] Launching backend services in separate windows..." -ForegroundColor Yellow
+Write-Host "[2/4] Launching backend services in separate windows..." -ForegroundColor Yellow
 foreach ($s in $services) {
     $cmdString = Build-ServiceCommand -repo $repo -svc $s.Name -port $s.Port
     Start-Process powershell -ArgumentList "-NoExit", "-Command", $cmdString
@@ -71,7 +107,7 @@ Start-Process powershell -ArgumentList "-NoExit", "-Command", $gatewayCmd
 
 # --- 3. Frontend ---
 Write-Host ""
-Write-Host "[3/3] Launching frontend..." -ForegroundColor Yellow
+Write-Host "[3/4] Launching frontend..." -ForegroundColor Yellow
 $frontendLines = @(
     "`$host.ui.RawUI.WindowTitle = 'bds: frontend (:3000)'"
     "cd '$repo\frontend'"
