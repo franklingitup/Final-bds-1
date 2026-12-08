@@ -414,20 +414,35 @@ func (s *Service) GenerateTerraform(ctx context.Context, orgID, userID, requestI
 		return nil, err
 	}
 
+	// From here on, the request is persisted as "generating". Every error
+	// path below must flip it to "failed" with the real message instead of
+	// leaving it stuck in "generating" forever — see the deferred call to
+	// markGenerationFailed, which runs for any non-nil genErr.
+	var genErr error
+	defer func() {
+		if genErr != nil {
+			s.markGenerationFailed(ctx, orgID, req, genErr)
+		}
+	}()
+
 	// Generate Terraform outside transaction
 	var nodePools []NodePool
 	if err := json.Unmarshal(req.NodePools, &nodePools); err != nil {
-		return nil, apperrors.Internal("invalid persisted node pool configuration")
+		genErr = apperrors.Internal("invalid persisted node pool configuration")
+		return nil, genErr
 	}
 	var persistedConfig ProvisioningConfig
 	if err := json.Unmarshal(req.Config, &persistedConfig); err != nil {
-		return nil, apperrors.Internal("invalid persisted provisioning configuration")
+		genErr = apperrors.Internal("invalid persisted provisioning configuration")
+		return nil, genErr
 	}
 	if req.CredentialID == nil || *req.CredentialID == "" {
-		return nil, apperrors.Validation("provisioning request has no cloud credential")
+		genErr = apperrors.Validation("provisioning request has no cloud credential")
+		return nil, genErr
 	}
 	if s.encryptor == nil {
-		return nil, apperrors.Internal("credential encryption is not configured")
+		genErr = apperrors.Internal("credential encryption is not configured")
+		return nil, genErr
 	}
 
 	// Resolve and validate the selected credential before rendering Terraform.
@@ -438,21 +453,26 @@ func (s *Service) GenerateTerraform(ctx context.Context, orgID, userID, requestI
 		return err
 	})
 	if err != nil {
-		return nil, apperrors.Validation("selected cloud credential was not found")
+		genErr = apperrors.Validation("selected cloud credential was not found")
+		return nil, genErr
 	}
 	if credential.Provider != req.Provider {
-		return nil, apperrors.Validation("selected cloud credential does not match provisioning provider")
+		genErr = apperrors.Validation("selected cloud credential does not match provisioning provider")
+		return nil, genErr
 	}
 	credentialJSON, err := s.encryptor.Decrypt(credential.Credentials)
 	if err != nil {
-		return nil, apperrors.Internal("failed to decrypt selected cloud credential")
+		genErr = apperrors.Internal("failed to decrypt selected cloud credential")
+		return nil, genErr
 	}
 	provider, err := s.providers.Get(req.Provider)
 	if err != nil {
-		return nil, apperrors.Validation(err.Error())
+		genErr = apperrors.Validation(err.Error())
+		return nil, genErr
 	}
 	if err := provider.ValidateCredentials(ctx, credentialJSON); err != nil {
-		return nil, apperrors.Validation("selected cloud credential is invalid: " + err.Error())
+		genErr = apperrors.Validation("selected cloud credential is invalid: " + err.Error())
+		return nil, genErr
 	}
 
 	tfCfg := TerraformConfig{
@@ -495,7 +515,8 @@ func (s *Service) GenerateTerraform(ctx context.Context, orgID, userID, requestI
 	case ProviderGCP:
 		var gcpCreds GCPCredentials
 		if err := json.Unmarshal(credentialJSON, &gcpCreds); err != nil {
-			return nil, apperrors.Validation("invalid GCP credential payload")
+			genErr = apperrors.Validation("invalid GCP credential payload")
+			return nil, genErr
 		}
 		tfCfg.GCP = &GCPConfig{
 			ProjectID:      gcpCreds.ProjectID,
@@ -509,14 +530,8 @@ func (s *Service) GenerateTerraform(ctx context.Context, orgID, userID, requestI
 
 	generated, err := s.tfGenerator.Generate(req.Provider, tfCfg)
 	if err != nil {
-		// Update with error
-		errMsg := err.Error()
-		req.Status = RequestFailed
-		req.ErrorMessage = &errMsg
-		_ = s.tenant.WithTenant(ctx, orgID, func(ctx context.Context) error {
-			return s.requests.Update(ctx, req)
-		})
-		return nil, err
+		genErr = err
+		return nil, genErr
 	}
 
 	// Update with generated config
@@ -542,10 +557,51 @@ func (s *Service) GenerateTerraform(ctx context.Context, orgID, userID, requestI
 		})
 	})
 	if err != nil {
-		return nil, err
+		// req.Status is RequestReady in memory but the persist above may have
+		// failed/rolled back, so the DB could still show "generating". Treat
+		// this the same as any other generation failure rather than leaving
+		// an ambiguous state.
+		genErr = err
+		return nil, genErr
 	}
 
 	return req, nil
+}
+
+// markGenerationFailed records a Terraform-generation failure on req: it sets
+// Status to "failed", persists the real error message (so the request never
+// gets stuck in "generating"), and logs a provisioning.terraform.failed event.
+// It is best-effort: if persisting the failure itself fails, that secondary
+// error is only logged, never returned, so it can't mask the original error
+// already being returned to the caller by GenerateTerraform.
+func (s *Service) markGenerationFailed(ctx context.Context, orgID string, req *ProvisioningRequest, genErr error) {
+	if req == nil {
+		return
+	}
+	msg := apperrors.From(genErr).Message
+	req.Status = RequestFailed
+	req.ErrorMessage = &msg
+
+	err := s.tenant.WithTenant(ctx, orgID, func(ctx context.Context) error {
+		if err := s.requests.Update(ctx, req); err != nil {
+			return err
+		}
+		return s.events.Create(ctx, &ProvisioningEvent{
+			OrgID:     orgID,
+			RequestID: &req.ID,
+			EventType: "provisioning.terraform.failed",
+			Severity:  SeverityError,
+			Message:   fmt.Sprintf("Terraform generation failed: %s", msg),
+			ActorType: strPtr(ActorSystem),
+		})
+	})
+	if err != nil {
+		s.log.ErrorContext(ctx, "failed to persist terraform generation failure",
+			"error", err,
+			"request_id", req.ID,
+			"generation_error", msg,
+		)
+	}
 }
 
 // StartProvisioning starts the provisioning process.

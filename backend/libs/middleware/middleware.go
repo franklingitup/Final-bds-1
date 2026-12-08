@@ -8,9 +8,9 @@
 package middleware
 
 import (
-	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -46,13 +46,7 @@ func CorrelationID() fiber.Handler {
 		c.Locals(localCorrelationID, id)
 		c.SetUserContext(logger.WithCorrelationID(c.UserContext(), id))
 
-		fmt.Printf("\n=== MIDDLEWARE ENTER ===\nmiddleware=CorrelationID\nmethod=%s\npath=%s\ncorrelation_id=%s\n", c.Method(), c.Path(), id)
-
-		err := c.Next()
-
-		fmt.Printf("\n=== MIDDLEWARE EXIT ===\nmiddleware=CorrelationID\nstatus=%d\nerror=%v\n", c.Response().StatusCode(), err)
-
-		return err
+		return c.Next()
 	}
 }
 
@@ -70,9 +64,6 @@ func Tracing(serviceName string) fiber.Handler {
 		defer span.End()
 		c.SetUserContext(ctx)
 
-		corrID, _ := c.Locals(localCorrelationID).(string)
-		fmt.Printf("\n=== MIDDLEWARE ENTER ===\nmiddleware=Tracing\nmethod=%s\npath=%s\ncorrelation_id=%s\n", c.Method(), c.Path(), corrID)
-
 		err := c.Next()
 
 		status := c.Response().StatusCode()
@@ -87,8 +78,6 @@ func Tracing(serviceName string) fiber.Handler {
 				span.RecordError(err)
 			}
 		}
-
-		fmt.Printf("\n=== MIDDLEWARE EXIT ===\nmiddleware=Tracing\nstatus=%d\nerror=%v\n", status, err)
 
 		return err
 	}
@@ -108,31 +97,83 @@ func Tenant() fiber.Handler {
 // RequestLogger logs one structured line per request and records HTTP metrics.
 func RequestLogger(log *slog.Logger) fiber.Handler {
 	return func(c *fiber.Ctx) error {
-		corrID, _ := c.Locals(localCorrelationID).(string)
-		fmt.Printf("\n=== MIDDLEWARE ENTER ===\nmiddleware=RequestLogger\nmethod=%s\npath=%s\ncorrelation_id=%s\n", c.Method(), c.Path(), corrID)
-
 		start := time.Now()
 		err := c.Next()
 		latency := time.Since(start)
 
 		status := c.Response().StatusCode()
-		route := c.Route().Path
-		if route == "" {
-			route = c.Path()
+		// When a handler returns a non-nil error, Fiber's app-level dispatcher
+		// (which runs our custom ErrorHandler) only converts that error into
+		// the real HTTP status AFTER the full middleware chain — including
+		// this function — returns and unwinds back to Fiber's core Handler().
+		// So at this exact point, c.Response().StatusCode() can still be
+		// fasthttp's uninitialized default (200) even though the request is
+		// about to be answered with a 4xx/5xx. Left uncorrected, this made
+		// every error response logged by this function (and by every service
+		// that uses it, via httpserver.New()) claim status=200 regardless of
+		// what was actually sent — which is exactly how a real upstream bug
+		// (a SQL error from a bad column name, surfaced as a 500) looked like
+		// "the service's own log says 200 but the client got 500" with zero
+		// error text anywhere in the log. Mirror ErrorHandler's own coerce()
+		// so the status (and the metrics/log below) always reflect reality.
+		if err != nil {
+			status = coerce(err).HTTPStatus()
 		}
 
-		telemetry.HTTPRequests.WithLabelValues(c.Method(), route, statusClass(status)).Inc()
-		telemetry.HTTPDuration.WithLabelValues(c.Method(), route).Observe(latency.Seconds())
+		// c.Route().Path is the statically registered route pattern (e.g.
+		// "/v1/agent/clusters/:clusterId/desired-state") — a Go string literal
+		// compiled into the binary, not a view into the fasthttp request
+		// buffer, so it's safe to use as-is. The c.Path() fallback (taken when
+		// no route matched, e.g. 404s) IS fasthttp-backed and must be copied:
+		// fasthttp pools and reuses its RequestCtx/buffers across requests, so
+		// an unsafe string returned from *Ctx can have its backing bytes
+		// overwritten by a later request handled on the same pooled ctx.
+		route := c.Route().Path
+		if route == "" {
+			route = strings.Clone(c.Path())
+		}
 
-		log.InfoContext(c.UserContext(), "http_request",
+		// c.Method() is ALWAYS fasthttp-backed (utils.UnsafeString over the
+		// request line), so it must never be stored as a long-lived map/label
+		// key directly — Prometheus's CounterVec keeps the label value string
+		// itself as part of its internal map, so a reused/overwritten buffer
+		// corrupts a *previously recorded* metric in place. That's exactly
+		// what caused "label method value 'POS'" (a corrupted, truncated
+		// "POST") and the resulting duplicate-collision panic on /metrics.
+		// safeMethod maps to one of a fixed set of Go string literals, which
+		// live in the binary's read-only data section and can never be
+		// mutated by a later request.
+		method := safeMethod(c.Method())
+
+		telemetry.HTTPRequests.WithLabelValues(method, route, statusClass(status)).Inc()
+		telemetry.HTTPDuration.WithLabelValues(method, route).Observe(latency.Seconds())
+
+		attrs := []any{
 			slog.String("method", c.Method()),
 			slog.String("path", c.Path()),
+			slog.String("route", route),
 			slog.Int("status", status),
 			slog.Duration("latency", latency),
 			slog.String("ip", c.IP()),
-		)
+		}
+		// Always attach the real error text when one exists — a 5xx with no
+		// error attribute anywhere in the log is exactly the "opaque 500"
+		// failure mode this guards against. coerce(err).Message is the
+		// client-facing message (e.g. "internal error"); err.Error() is the
+		// full underlying cause (e.g. a driver/SQL error), which is what's
+		// actually needed to debug it, so log both.
+		if err != nil {
+			attrs = append(attrs,
+				slog.String("error", err.Error()),
+				slog.String("error_message", coerce(err).Message),
+			)
+		}
 
-		fmt.Printf("\n=== MIDDLEWARE EXIT ===\nmiddleware=RequestLogger\nstatus=%d\nerror=%v\n", status, err)
+		if status >= 500 {
+			log.ErrorContext(c.UserContext(), "http_request", attrs...)
+		} else {
+			log.InfoContext(c.UserContext(), "http_request", attrs...)
+		}
 
 		return err
 	}
@@ -141,9 +182,6 @@ func RequestLogger(log *slog.Logger) fiber.Handler {
 // Recover converts panics into INTERNAL errors and logs them.
 func Recover(log *slog.Logger) fiber.Handler {
 	return func(c *fiber.Ctx) (err error) {
-		corrID, _ := c.Locals(localCorrelationID).(string)
-		fmt.Printf("\n=== MIDDLEWARE ENTER ===\nmiddleware=Recover\nmethod=%s\npath=%s\ncorrelation_id=%s\n", c.Method(), c.Path(), corrID)
-
 		defer func() {
 			if r := recover(); r != nil {
 				stack := debug.Stack()
@@ -153,7 +191,6 @@ func Recover(log *slog.Logger) fiber.Handler {
 				)
 				err = errors.Internal("internal server error")
 			}
-			fmt.Printf("\n=== MIDDLEWARE EXIT ===\nmiddleware=Recover\nstatus=%d\nerror=%v\n", c.Response().StatusCode(), err)
 		}()
 		return c.Next()
 	}
@@ -193,6 +230,36 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// safeMethod maps an HTTP method to one of a fixed set of Go string
+// literals. Every branch returns a compile-time constant, so the result is
+// never a view into the fasthttp request buffer that c.Method() returns —
+// see the comment in RequestLogger for why that distinction matters for
+// Prometheus label values specifically.
+func safeMethod(m string) string {
+	switch m {
+	case fiber.MethodGet:
+		return fiber.MethodGet
+	case fiber.MethodHead:
+		return fiber.MethodHead
+	case fiber.MethodPost:
+		return fiber.MethodPost
+	case fiber.MethodPut:
+		return fiber.MethodPut
+	case fiber.MethodPatch:
+		return fiber.MethodPatch
+	case fiber.MethodDelete:
+		return fiber.MethodDelete
+	case fiber.MethodConnect:
+		return fiber.MethodConnect
+	case fiber.MethodOptions:
+		return fiber.MethodOptions
+	case fiber.MethodTrace:
+		return fiber.MethodTrace
+	default:
+		return "OTHER"
+	}
 }
 
 func statusClass(status int) string {

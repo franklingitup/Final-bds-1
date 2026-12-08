@@ -61,8 +61,14 @@ func main() {
 	dlq := notification.NewDLQStore(db)
 	webhooks := notification.NewWebhookStore(db)
 
-	// Create org member store adapter
-	orgMembers := &orgMemberStoreAdapter{db: db}
+	// Org membership lookups use the shared, tested authz.OrgMemberRepo rather
+	// than a locally-reimplemented adapter: a prior hand-rolled copy here
+	// queried "organization_members.organization_id", a column that has never
+	// existed (the real column is org_id — see authz.OrgMemberRepo.GetOrgMember),
+	// which made every org-scoped route under this service (channels,
+	// preferences, notifications, webhooks, dlq) fail authorization with a
+	// real SQLSTATE 42703 and return 500.
+	orgMembers := authz.NewOrgMemberRepo(db)
 
 	// Create service
 	svc := notification.NewService(notification.Deps{
@@ -152,29 +158,4 @@ func newSubscriber(ctx context.Context, cfg config.Config, log *slog.Logger) (ev
 		return nil, nil, err
 	}
 	return client, client.Close, nil
-}
-
-// orgMemberStoreAdapter adapts database queries to authz.OrgMemberStore.
-type orgMemberStoreAdapter struct {
-	db *database.DB
-}
-
-func (a *orgMemberStoreAdapter) GetOrgMember(ctx context.Context, userID string) (*authz.OrgMember, error) {
-	const sql = `
-		SELECT organization_id, user_id, role, status
-		FROM organization_members
-		WHERE user_id = $1`
-
-	row := a.db.Conn(ctx).QueryRow(ctx, sql, userID)
-
-	var m authz.OrgMember
-	var orgID, uID, role, status string
-	if err := row.Scan(&orgID, &uID, &role, &status); err != nil {
-		return nil, database.MapError(err)
-	}
-	m.OrgID = orgID
-	m.UserID = uID
-	m.Role = authz.OrgRole(role)
-	m.Status = status
-	return &m, nil
 }

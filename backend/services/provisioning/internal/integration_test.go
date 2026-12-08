@@ -97,10 +97,13 @@ func provTestService(t *testing.T, db *database.DB) (*Service, string, string) {
 		Steps:           NewStepStore(db),
 		BootstrapTokens: NewBootstrapTokenStore(db),
 		Events:          NewEventStore(db),
-		OrgMembers:      provAlwaysOwner{},
-		Tenant:          db,
-		// Encryptor is nil — credentials are stored as-is in tests
-		Encryptor:     nil,
+		OrgMembers: provAlwaysOwner{},
+		Tenant:     db,
+		// NoopEncryptor stores credentials as-is (same fallback main.go uses
+		// for local dev) so GenerateTerraform's credential-decrypt step runs
+		// for real in tests instead of short-circuiting on "encryption is
+		// not configured".
+		Encryptor:     &NoopEncryptor{},
 		ClusterClient: stubClusterClient{},
 		Logger:        slog.Default(),
 	})
@@ -224,6 +227,66 @@ func TestIntegration_Provisioning_CrossTenant_Delete(t *testing.T) {
 		}
 	}
 	assert.True(t, found, "org A credential must survive org B delete attempt")
+}
+
+// ----------------------------------------------------------------------------
+// GenerateTerraform failure must mark the request "failed" with the real
+// error, never leave it stuck in "generating", and must allow retrying the
+// SAME request afterwards.
+// ----------------------------------------------------------------------------
+
+func TestIntegration_Provisioning_GenerateTerraform_InvalidCredential_MarksRequestFailed(t *testing.T) {
+	db := provTestDB(t)
+	svc, orgID, userID := provTestService(t, db)
+	ctx := context.Background()
+
+	// Deliberately missing secretAccessKey: AWSProvider.ValidateCredentials
+	// (providers.go) rejects this locally, with no network call, so the test
+	// is fast and deterministic while still exercising the real validation
+	// code path used by GenerateTerraform.
+	cred, err := svc.CreateCredential(ctx, orgID, userID, CreateCredentialRequest{
+		Name:     "broken-aws-creds",
+		Provider: ProviderAWS,
+		Credentials: map[string]string{
+			"accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+		},
+	})
+	require.NoError(t, err)
+	assert.False(t, cred.Validated, "CreateCredential must not validate at save time")
+
+	req, err := svc.CreateProvisioningRequest(ctx, orgID, userID, CreateProvisioningRequest{
+		Name:         "integ-fail-cluster",
+		Provider:     ProviderAWS,
+		Region:       "us-east-1",
+		CredentialID: &cred.ID,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, RequestPending, req.Status)
+
+	_, err = svc.GenerateTerraform(ctx, orgID, userID, req.ID)
+	require.Error(t, err, "generate terraform must fail for an invalid credential")
+	assert.Contains(t, err.Error(), "secretAccessKey")
+
+	// The request must never be left stuck in "generating" — it must be
+	// persisted as "failed" with the real underlying error message so the
+	// UI can show it and offer a Retry action.
+	failed, err := svc.GetProvisioningRequest(ctx, orgID, userID, req.ID)
+	require.NoError(t, err)
+	assert.Equal(t, RequestFailed, failed.Status, "request must transition to failed, not stay in generating")
+	require.NotNil(t, failed.ErrorMessage)
+	assert.Contains(t, *failed.ErrorMessage, "secretAccessKey")
+	t.Logf("status after failed generation: %q, errorMessage: %q", failed.Status, *failed.ErrorMessage)
+
+	// Retry: GenerateTerraform must remain callable on the SAME request once
+	// it is "failed" (the status guard explicitly allows RequestFailed), and
+	// a second failure must still land in "failed", never "generating".
+	_, err = svc.GenerateTerraform(ctx, orgID, userID, req.ID)
+	require.Error(t, err, "retry should still fail with the same broken credential")
+
+	retried, err := svc.GetProvisioningRequest(ctx, orgID, userID, req.ID)
+	require.NoError(t, err)
+	assert.Equal(t, RequestFailed, retried.Status, "retried request must also land on failed, not generating")
+	t.Logf("status after retry: %q", retried.Status)
 }
 
 // strPtr is defined in service.go
