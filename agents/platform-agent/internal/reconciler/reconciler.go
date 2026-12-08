@@ -110,6 +110,100 @@ type ReconcilerState struct {
 	// key ("phase|percentage"). It throttles progress reporting so the agent
 	// only POSTs when the phase or percentage actually changed.
 	ReportedProgress map[string]string `json:"reportedProgress"`
+	// ApplyBackoffs tracks consecutive apply failures per resource (keyed by
+	// resourceKind + deploymentID, see applyKey) so a permanently-broken
+	// apply (e.g. an invalid label value, or any other persistent error)
+	// retries with increasing backoff instead of being re-attempted — and
+	// re-logged, and re-warned-about — on every single reconcile tick
+	// forever. See shouldAttemptApply/recordApplyFailure/recordApplySuccess.
+	ApplyBackoffs map[string]*applyBackoff `json:"applyBackoffs"`
+}
+
+// applyBackoff is the persisted backoff state for one resource's apply calls.
+type applyBackoff struct {
+	// Revision is the desired-state revision this failure count applies to.
+	// A new revision (a new deploy) always gets an immediate retry rather
+	// than waiting out a backoff computed for a now-stale desired state.
+	Revision    int       `json:"revision"`
+	Failures    int       `json:"failures"`
+	NextAttempt time.Time `json:"nextAttempt"`
+	LastError   string    `json:"lastError"`
+}
+
+const (
+	// applyBackoffBase is the delay before the first retry after a failure:
+	// one full reconcile interval, so a transient failure still effectively
+	// retries "next tick" like before this change.
+	applyBackoffBase = 30 * time.Second
+	// applyBackoffMax caps the delay so a persistently broken deployment is
+	// still retried occasionally (and its status re-checked) rather than
+	// backing off forever.
+	applyBackoffMax = 10 * time.Minute
+)
+
+// nextApplyBackoff returns the delay before the next retry given the number
+// of consecutive failures so far (1 == just failed for the first time):
+// 30s, 1m, 2m, 4m, 8m, capped at applyBackoffMax.
+func nextApplyBackoff(failures int) time.Duration {
+	if failures <= 0 {
+		return 0
+	}
+	if failures > 32 { // guard against shift overflow for pathological counts
+		return applyBackoffMax
+	}
+	d := applyBackoffBase << uint(failures-1)
+	if d <= 0 || d > applyBackoffMax {
+		return applyBackoffMax
+	}
+	return d
+}
+
+// applyKey builds the ApplyBackoffs map key for one resource kind + deployment.
+func applyKey(kind, deploymentID string) string {
+	return kind + ":" + deploymentID
+}
+
+// shouldAttemptApply reports whether key's backoff window (if any) has
+// elapsed for the given desired revision. A different revision than the one
+// backoff was computed for always returns true: a new deploy should never
+// wait out backoff computed for stale desired state.
+func (r *Reconciler) shouldAttemptApply(key string, revision int) bool {
+	r.stateMu.RLock()
+	defer r.stateMu.RUnlock()
+	b := r.state.ApplyBackoffs[key]
+	if b == nil || b.Revision != revision {
+		return true
+	}
+	return !time.Now().Before(b.NextAttempt)
+}
+
+// recordApplyFailure records a failed apply attempt for key/revision and
+// returns the updated consecutive-failure count, so the caller can log/report
+// it. A failure for a different revision than last time resets the count to 1
+// (a new deploy is a fresh situation, not a continuation of an old failure).
+func (r *Reconciler) recordApplyFailure(key string, revision int, err error) int {
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
+	if r.state.ApplyBackoffs == nil {
+		r.state.ApplyBackoffs = make(map[string]*applyBackoff)
+	}
+	b := r.state.ApplyBackoffs[key]
+	if b == nil || b.Revision != revision {
+		b = &applyBackoff{Revision: revision}
+		r.state.ApplyBackoffs[key] = b
+	}
+	b.Failures++
+	b.LastError = err.Error()
+	b.NextAttempt = time.Now().Add(nextApplyBackoff(b.Failures))
+	return b.Failures
+}
+
+// recordApplySuccess clears any backoff state for key: the resource is
+// healthy again, so the next failure (if any) starts counting from zero.
+func (r *Reconciler) recordApplySuccess(key string) {
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
+	delete(r.state.ApplyBackoffs, key)
 }
 
 // New creates a new Reconciler.
@@ -122,6 +216,7 @@ func New(client DeploymentClient, manager ResourceManager, cfg Config, log *slog
 			AppliedRevisions: make(map[string]int),
 			ReportedStatuses: make(map[string]string),
 			ReportedProgress: make(map[string]string),
+			ApplyBackoffs:    make(map[string]*applyBackoff),
 		},
 		log:    log,
 		tracer: otel.Tracer("platform-agent/reconciler"),
@@ -313,21 +408,58 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, desired controlpla
 	r.reconcileConfigMaps(ctx, desired)
 	r.reconcilePVCs(ctx, desired)
 
-	// Apply Kubernetes Deployment.
+	// Apply Kubernetes Deployment, gated by backoff: a deployment that is
+	// persistently failing to apply (e.g. an invalid spec) is retried with
+	// increasing delay instead of hammering the API server and the log on
+	// every single reconcile tick. A new revision always bypasses backoff.
+	depKey := applyKey("deployment", desired.DeploymentID)
+	if !r.shouldAttemptApply(depKey, desired.Revision) {
+		log.Debug("skipping deployment apply: backing off after a previous failure")
+		return nil
+	}
 	depResult, err := r.manager.ApplyDeployment(ctx, spec)
 	if err != nil {
-		// Report failure.
+		failures := r.recordApplyFailure(depKey, desired.Revision, err)
+		log.Error("failed to apply deployment",
+			"error", err,
+			"consecutive_failures", failures,
+			"next_retry_in", nextApplyBackoff(failures))
+		// Report failure. This single deployment's failure never blocks or
+		// delays reconciling any other deployment: the caller (reconcile's
+		// `for _, d := range desired` loop) only logs this returned error and
+		// moves on to the next one.
 		if reportedStatus != controlplane.StatusFailed {
 			r.reportStatus(ctx, desired, controlplane.StatusFailed, 0, err.Error())
 		}
 		return fmt.Errorf("apply deployment: %w", err)
 	}
+	r.recordApplySuccess(depKey)
 
-	// Apply Kubernetes Service.
-	_, err = r.manager.ApplyService(ctx, spec)
-	if err != nil {
-		log.Warn("failed to apply service", "error", err)
-		// Continue - deployment can work without service
+	// Apply Kubernetes Service, same backoff treatment. A Service apply
+	// failure must still surface as a real deployment status (previously it
+	// was only ever logged — the control plane / UI never learned about it)
+	// but, like before, it is non-fatal: the Deployment is already applied
+	// and reconciliation of this deployment (ingresses, progress, etc.)
+	// continues.
+	svcKey := applyKey("service", desired.DeploymentID)
+	if r.shouldAttemptApply(svcKey, desired.Revision) {
+		_, err = r.manager.ApplyService(ctx, spec)
+		if err != nil {
+			failures := r.recordApplyFailure(svcKey, desired.Revision, err)
+			log.Warn("failed to apply service",
+				"error", err,
+				"consecutive_failures", failures,
+				"next_retry_in", nextApplyBackoff(failures))
+			if reportedStatus != controlplane.StatusFailed {
+				r.reportStatus(ctx, desired, controlplane.StatusFailed, 0, fmt.Sprintf("service: %s", err.Error()))
+				reportedStatus = controlplane.StatusFailed
+			}
+			// Continue - deployment can work without service
+		} else {
+			r.recordApplySuccess(svcKey)
+		}
+	} else {
+		log.Debug("skipping service apply: backing off after a previous failure")
 	}
 
 	// Reconcile Ingresses after the Service, since they route to it. Failures
@@ -820,6 +952,9 @@ func (r *Reconciler) loadState() error {
 	}
 	if r.state.ReportedProgress == nil {
 		r.state.ReportedProgress = make(map[string]string)
+	}
+	if r.state.ApplyBackoffs == nil {
+		r.state.ApplyBackoffs = make(map[string]*applyBackoff)
 	}
 
 	return nil

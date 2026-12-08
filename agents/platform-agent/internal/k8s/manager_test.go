@@ -262,6 +262,62 @@ func TestManager_ApplyService_Create(t *testing.T) {
 	assert.Equal(t, corev1.ServiceTypeClusterIP, svc.Spec.Type)
 }
 
+// TestManager_ApplyService_DisplayNameNeverBecomesLabelValue is a regression
+// test for a real production bug: the leader platform-agent logged
+// `create service "kaniko-source-proof" is invalid: metadata.labels: Invalid
+// value "Kaniko Source Proof"` every reconcile cycle, because ApplyService
+// put the raw, free-text ApplicationName ("Kaniko Source Proof", containing
+// spaces) directly into a label value. The real Kubernetes API server
+// rejects that; this fake clientset does not validate label syntax, so this
+// test instead asserts the actual values ApplyService computes are already
+// legal — the sanitized slug in the label, and the real display name
+// preserved in an annotation.
+func TestManager_ApplyService_DisplayNameNeverBecomesLabelValue(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	manager := NewManager(client, "default")
+
+	port := int32(8080)
+	spec := DeploymentSpec{
+		DeploymentID:    "dep-1",
+		ReleaseID:       "rel-1",
+		ApplicationName: "Kaniko Source Proof",
+		ApplicationSlug: "kaniko-source-proof",
+		Image:           "kaniko:latest",
+		Replicas:        1,
+		Port:            &port,
+		Revision:        1,
+	}
+
+	ctx := context.Background()
+	result, err := manager.ApplyService(ctx, spec)
+	require.NoError(t, err)
+	assert.True(t, result.Created)
+
+	svc, err := client.CoreV1().Services("default").Get(ctx, "kaniko-source-proof", metav1.GetOptions{})
+	require.NoError(t, err)
+
+	// The label value must be the sanitized slug, never the raw display name.
+	assert.Equal(t, "kaniko-source-proof", svc.Labels[LabelApplicationName])
+	assert.Equal(t, "kaniko-source-proof", svc.Labels["app"])
+	for k, v := range svc.Labels {
+		assert.NotContains(t, v, " ", "label %q=%q must not contain a space", k, v)
+	}
+
+	// The Service's selector must match the Deployment's pod template "app"
+	// label exactly, or traffic never reaches the pods.
+	depSpec := spec
+	depResult, err := manager.ApplyDeployment(ctx, depSpec)
+	require.NoError(t, err)
+	assert.True(t, depResult.Created)
+	dep, err := client.AppsV1().Deployments("default").Get(ctx, "kaniko-source-proof", metav1.GetOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, dep.Spec.Template.Labels["app"], svc.Spec.Selector["app"],
+		"Service selector must match the Deployment pod template's app label")
+
+	// The display name must still be recoverable, just via an annotation.
+	assert.Equal(t, "Kaniko Source Proof", svc.Annotations[AnnotationApplicationName])
+}
+
 func TestManager_ApplyService_NoPortNoOp(t *testing.T) {
 	client := fake.NewSimpleClientset()
 	manager := NewManager(client, "default")

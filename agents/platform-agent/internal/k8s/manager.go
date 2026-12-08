@@ -32,6 +32,12 @@ const (
 	AnnotationRevision = "bdsplatform.io/revision"
 	// AnnotationReleaseID stores the release ID.
 	AnnotationReleaseID = "bdsplatform.io/release-id"
+	// AnnotationApplicationName stores the human-readable application
+	// display name (e.g. "Kaniko Source Proof"). Annotations allow arbitrary
+	// UTF-8 text, unlike labels, so the unsanitized display name belongs
+	// here — never in a label value. See LabelApplicationName, which stores
+	// the sanitized slug instead.
+	AnnotationApplicationName = "bdsplatform.io/application-display-name"
 )
 
 // ResourceKey uniquely identifies a namespaced Kubernetes object.
@@ -212,15 +218,31 @@ func (m *Manager) ApplyDeployment(ctx context.Context, spec DeploymentSpec) (*Ap
 	if namespace == "" {
 		namespace = m.namespace
 	}
+	// appSelector is the single sanitized value used everywhere an "app"
+	// identity needs to appear as a label: the Deployment's own labels, its
+	// pod template labels/selector, and (critically) the Service's selector
+	// in ApplyService, which must match this exact value byte-for-byte for
+	// the Service to actually route to these pods. Computing it once from
+	// spec.ApplicationSlug keeps every call site in sync even though
+	// SanitizeLabelValue is deterministic and would produce the same value
+	// if called again independently.
+	appSelector := SanitizeLabelValue(spec.ApplicationSlug)
+
 	labels := map[string]string{
 		LabelManagedBy:       LabelManagedByValue,
-		LabelDeploymentID:    spec.DeploymentID,
-		LabelApplicationName: spec.ApplicationSlug,
-		"app":                spec.ApplicationSlug,
+		LabelDeploymentID:    SanitizeLabelValue(spec.DeploymentID),
+		LabelApplicationName: appSelector,
+		"app":                appSelector,
 	}
 	annotations := map[string]string{
 		AnnotationRevision:  fmt.Sprintf("%d", spec.Revision),
 		AnnotationReleaseID: spec.ReleaseID,
+	}
+	// The human-readable display name (may contain spaces, unicode, etc.) is
+	// free text and must never be a label value — see SanitizeLabelValue's
+	// doc comment. Keep it recoverable via an annotation instead.
+	if spec.ApplicationName != "" {
+		annotations[AnnotationApplicationName] = spec.ApplicationName
 	}
 
 	// Bound rollout progress with a deadline so a stuck rollout surfaces the
@@ -243,7 +265,7 @@ func (m *Manager) ApplyDeployment(ctx context.Context, spec DeploymentSpec) (*Ap
 			ProgressDeadlineSeconds: &progressDeadline,
 			Selector: &metav1.LabelSelector{
 				MatchLabels: map[string]string{
-					"app": spec.ApplicationSlug,
+					"app": appSelector,
 				},
 			},
 			Template: corev1.PodTemplateSpec{
@@ -346,22 +368,36 @@ func (m *Manager) ApplyService(ctx context.Context, spec DeploymentSpec) (*Apply
 	if namespace == "" {
 		namespace = m.namespace
 	}
+	// Must be the exact same sanitized value ApplyDeployment uses for the
+	// pod template's "app" label, or this Service's selector will never
+	// match any pod. See the appSelector comment in ApplyDeployment.
+	appSelector := SanitizeLabelValue(spec.ApplicationSlug)
 	labels := map[string]string{
-		LabelManagedBy:       LabelManagedByValue,
-		LabelDeploymentID:    spec.DeploymentID,
-		LabelApplicationName: spec.ApplicationName,
-		"app":                spec.ApplicationSlug,
+		LabelManagedBy: LabelManagedByValue,
+		LabelDeploymentID:    SanitizeLabelValue(spec.DeploymentID),
+		// Previously this was spec.ApplicationName — the raw, free-text
+		// display name (e.g. "Kaniko Source Proof") — which the Kubernetes
+		// API server rejects as a label value because it contains spaces.
+		// Use the sanitized slug, exactly like the Deployment does, and
+		// keep the display name in an annotation below instead.
+		LabelApplicationName: appSelector,
+		"app":                appSelector,
+	}
+	annotations := map[string]string{}
+	if spec.ApplicationName != "" {
+		annotations[AnnotationApplicationName] = spec.ApplicationName
 	}
 
 	desired := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-			Labels:    labels,
+			Name:        name,
+			Namespace:   namespace,
+			Labels:      labels,
+			Annotations: annotations,
 		},
 		Spec: corev1.ServiceSpec{
 			Selector: map[string]string{
-				"app": spec.ApplicationSlug,
+				"app": appSelector,
 			},
 			Ports: []corev1.ServicePort{
 				{
@@ -389,12 +425,16 @@ func (m *Manager) ApplyService(ctx context.Context, spec DeploymentSpec) (*Apply
 		return nil, fmt.Errorf("get service: %w", err)
 	}
 
-	// Check if update is needed (port change).
+	// Check if update is needed (port change, or labels/annotations drifted
+	// — e.g. an older agent version wrote an unsanitized label value here).
 	needsUpdate := false
 	if len(existing.Spec.Ports) > 0 && len(desired.Spec.Ports) > 0 {
 		if existing.Spec.Ports[0].Port != desired.Spec.Ports[0].Port {
 			needsUpdate = true
 		}
+	}
+	if !maps.Equal(existing.Labels, desired.Labels) || !maps.Equal(existing.Annotations, desired.Annotations) {
+		needsUpdate = true
 	}
 
 	if !needsUpdate {
@@ -404,6 +444,7 @@ func (m *Manager) ApplyService(ctx context.Context, spec DeploymentSpec) (*Apply
 	// Update existing service.
 	existing.Spec.Ports = desired.Spec.Ports
 	existing.Labels = desired.Labels
+	existing.Annotations = desired.Annotations
 
 	_, err = m.client.CoreV1().Services(namespace).Update(ctx, existing, metav1.UpdateOptions{})
 	if err != nil {
@@ -677,10 +718,10 @@ func (s ConfigMapSpec) managedLabels() map[string]string {
 	labels := map[string]string{}
 	maps.Copy(labels, s.Labels)
 	labels[LabelManagedBy] = LabelManagedByValue
-	labels[LabelDeploymentID] = s.DeploymentID
-	labels[LabelApplicationName] = s.ApplicationSlug
+	labels[LabelDeploymentID] = SanitizeLabelValue(s.DeploymentID)
+	labels[LabelApplicationName] = SanitizeLabelValue(s.ApplicationSlug)
 	if s.ApplicationSlug != "" {
-		labels["app"] = s.ApplicationSlug
+		labels["app"] = SanitizeLabelValue(s.ApplicationSlug)
 	}
 	return labels
 }
@@ -903,10 +944,10 @@ func (s PVCSpec) managedLabels() map[string]string {
 	labels := map[string]string{}
 	maps.Copy(labels, s.Labels)
 	labels[LabelManagedBy] = LabelManagedByValue
-	labels[LabelDeploymentID] = s.DeploymentID
-	labels[LabelApplicationName] = s.ApplicationSlug
+	labels[LabelDeploymentID] = SanitizeLabelValue(s.DeploymentID)
+	labels[LabelApplicationName] = SanitizeLabelValue(s.ApplicationSlug)
 	if s.ApplicationSlug != "" {
-		labels["app"] = s.ApplicationSlug
+		labels["app"] = SanitizeLabelValue(s.ApplicationSlug)
 	}
 	return labels
 }
@@ -1169,10 +1210,10 @@ func (s IngressSpec) managedLabels() map[string]string {
 	labels := map[string]string{}
 	maps.Copy(labels, s.Labels)
 	labels[LabelManagedBy] = LabelManagedByValue
-	labels[LabelDeploymentID] = s.DeploymentID
-	labels[LabelApplicationName] = s.ApplicationSlug
+	labels[LabelDeploymentID] = SanitizeLabelValue(s.DeploymentID)
+	labels[LabelApplicationName] = SanitizeLabelValue(s.ApplicationSlug)
 	if s.ApplicationSlug != "" {
-		labels["app"] = s.ApplicationSlug
+		labels["app"] = SanitizeLabelValue(s.ApplicationSlug)
 	}
 	return labels
 }

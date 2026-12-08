@@ -11,17 +11,34 @@ import (
 )
 
 type PodInventoryPod struct {
-	Namespace       string    `json:"namespace"`
-	Name            string    `json:"name"`
-	Phase           string    `json:"phase"`
-	ReadyContainers int       `json:"readyContainers"`
-	TotalContainers int       `json:"totalContainers"`
-	RestartCount    int       `json:"restartCount"`
-	NodeName        string    `json:"node"`
-	CreatedAt       time.Time `json:"createdAt"`
-	OwnerKind       string    `json:"ownerKind,omitempty"`
-	OwnerName       string    `json:"ownerName,omitempty"`
-	DeploymentID    string    `json:"deploymentId,omitempty"`
+	Namespace       string         `json:"namespace"`
+	Name            string         `json:"name"`
+	Phase           string         `json:"phase"`
+	ReadyContainers int            `json:"readyContainers"`
+	TotalContainers int            `json:"totalContainers"`
+	RestartCount    int            `json:"restartCount"`
+	NodeName        string         `json:"node"`
+	CreatedAt       time.Time      `json:"createdAt"`
+	OwnerKind       string         `json:"ownerKind,omitempty"`
+	OwnerName       string         `json:"ownerName,omitempty"`
+	DeploymentID    string         `json:"deploymentId,omitempty"`
+	Containers      []PodContainer `json:"containers,omitempty"`
+}
+
+// PodContainer carries per-container resource shape, last-termination
+// diagnostics, and (when metrics-server is available) live usage. Fields are
+// omitted when unknown to keep the payload small.
+type PodContainer struct {
+	Name                  string `json:"name"`
+	RequestsCPU           string `json:"requestsCpu,omitempty"`
+	RequestsMemory        string `json:"requestsMemory,omitempty"`
+	LimitsCPU             string `json:"limitsCpu,omitempty"`
+	LimitsMemory          string `json:"limitsMemory,omitempty"`
+	RestartCount          int32  `json:"restartCount"`
+	LastTerminationReason string `json:"lastTerminationReason,omitempty"`
+	LastExitCode          *int32 `json:"lastExitCode,omitempty"`
+	UsageCPUMillicores    *int64 `json:"usageCpuMillicores,omitempty"`
+	UsageMemoryBytes      *int64 `json:"usageMemoryBytes,omitempty"`
 }
 
 type PodInventoryRequest struct {

@@ -2,6 +2,7 @@ package reconciler
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -104,6 +105,14 @@ type fakeResourceManager struct {
 	applyError        error
 	deleteError       error
 
+	// Per-deployment-ID apply errors/call counts, for tests that need one
+	// deployment to keep failing while others succeed, and for asserting
+	// that backoff actually skips (rather than retries) an apply call.
+	applyDeploymentErrors    map[string]error
+	applyDeploymentCallCount map[string]int
+	applyServiceErrors       map[string]error
+	applyServiceCallCount    map[string]int
+
 	// ConfigMap state.
 	configMaps        map[string]k8s.ConfigMapSpec // applied configmaps by name
 	managedConfigMaps map[string]bool              // names considered "managed" in the cluster
@@ -132,10 +141,14 @@ type fakeResourceManager struct {
 
 func newFakeResourceManager() *fakeResourceManager {
 	return &fakeResourceManager{
-		deployments:       make(map[string]*k8s.DeploymentStatus),
-		appliedSpecs:      make(map[string]k8s.DeploymentSpec),
-		namespaces:        make(map[string]bool),
-		legacyDeployments: make(map[string]bool),
+		deployments:              make(map[string]*k8s.DeploymentStatus),
+		appliedSpecs:             make(map[string]k8s.DeploymentSpec),
+		namespaces:               make(map[string]bool),
+		legacyDeployments:        make(map[string]bool),
+		applyDeploymentErrors:    make(map[string]error),
+		applyDeploymentCallCount: make(map[string]int),
+		applyServiceErrors:       make(map[string]error),
+		applyServiceCallCount:    make(map[string]int),
 		configMaps:        make(map[string]k8s.ConfigMapSpec),
 		managedConfigMaps: make(map[string]bool),
 		pvcs:              make(map[string]k8s.PVCSpec),
@@ -291,8 +304,12 @@ func (m *fakeResourceManager) ListManagedConfigMaps(ctx context.Context) ([]stri
 func (m *fakeResourceManager) ApplyDeployment(ctx context.Context, spec k8s.DeploymentSpec) (*k8s.ApplyResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.applyDeploymentCallCount[spec.DeploymentID]++
 	if m.applyError != nil {
 		return nil, m.applyError
+	}
+	if err := m.applyDeploymentErrors[spec.DeploymentID]; err != nil {
+		return nil, err
 	}
 	// Track unique applied specs by deployment ID (idempotent like real K8s)
 	m.appliedSpecs[spec.DeploymentID] = spec
@@ -318,7 +335,25 @@ func (m *fakeResourceManager) ApplyDeployment(ctx context.Context, spec k8s.Depl
 }
 
 func (m *fakeResourceManager) ApplyService(ctx context.Context, spec k8s.DeploymentSpec) (*k8s.ApplyResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.applyServiceCallCount[spec.DeploymentID]++
+	if err := m.applyServiceErrors[spec.DeploymentID]; err != nil {
+		return nil, err
+	}
 	return &k8s.ApplyResult{NoOp: true}, nil
+}
+
+func (m *fakeResourceManager) deploymentApplyCalls(deploymentID string) int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.applyDeploymentCallCount[deploymentID]
+}
+
+func (m *fakeResourceManager) serviceApplyCalls(deploymentID string) int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.applyServiceCallCount[deploymentID]
 }
 
 func (m *fakeResourceManager) GetPodHealth(ctx context.Context, _ string, appSlug string) (*k8s.PodHealth, error) {
@@ -653,6 +688,123 @@ func TestReconciler_ReportsFailureStatus(t *testing.T) {
 	status, ok := client.status("rel-1")
 	require.True(t, ok)
 	assert.Equal(t, "failed", status.Status)
+}
+
+// TestReconciler_FailingDeploymentDoesNotBlockOthers is a regression test:
+// one deployment whose apply permanently fails (e.g. the real
+// "kaniko-source-proof" invalid-label bug) must not prevent any other
+// desired deployment from being reconciled in the same cycle.
+func TestReconciler_FailingDeploymentDoesNotBlockOthers(t *testing.T) {
+	client := newFakeDeploymentClient()
+	manager := newFakeResourceManager()
+	manager.applyDeploymentErrors["dep-broken"] = assert.AnError
+
+	client.deployments = []controlplane.DesiredDeployment{
+		{
+			DeploymentID:    "dep-broken",
+			ReleaseID:       "rel-broken",
+			ApplicationName: "Kaniko Source Proof",
+			ApplicationSlug: "kaniko-source-proof",
+			Image:           "kaniko:latest",
+			Replicas:        1,
+			Revision:        1,
+		},
+		{
+			DeploymentID:    "dep-healthy",
+			ReleaseID:       "rel-healthy",
+			ApplicationName: "Healthy App",
+			ApplicationSlug: "healthy-app",
+			Image:           "nginx:1.25",
+			Replicas:        1,
+			Revision:        1,
+		},
+	}
+
+	cfg := testConfig(t)
+	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	rec := New(client, manager, cfg, log)
+
+	rec.reconcile(context.Background())
+
+	// The broken deployment's own failure was attempted and reported...
+	assert.Equal(t, 1, manager.deploymentApplyCalls("dep-broken"))
+	status, ok := client.status("rel-broken")
+	require.True(t, ok, "broken deployment's failure must be reported as status")
+	assert.Equal(t, controlplane.StatusFailed, status.Status)
+
+	// ...but the healthy deployment, reconciled in the very same cycle, was
+	// still applied — it was not blocked, delayed, or skipped.
+	assert.Equal(t, 1, manager.deploymentApplyCalls("dep-healthy"))
+	_, applied := manager.appliedSpecs["dep-healthy"]
+	assert.True(t, applied, "healthy deployment must be applied even though dep-broken failed in the same cycle")
+}
+
+// TestReconciler_ServiceApplyFailureReportsStatusAndBacksOff is a regression
+// test for the real bug report: a Service that permanently fails to apply
+// (invalid label value) must (1) be reported to the control plane as a real
+// Failed deployment status, not just logged, and (2) back off exponentially
+// instead of being retried — and warned about — on every single reconcile
+// tick forever.
+func TestReconciler_ServiceApplyFailureReportsStatusAndBacksOff(t *testing.T) {
+	client := newFakeDeploymentClient()
+	manager := newFakeResourceManager()
+	manager.applyServiceErrors["dep-1"] = fmt.Errorf(
+		`create service "kaniko-source-proof" is invalid: metadata.labels: Invalid value "Kaniko Source Proof"`)
+
+	client.deployments = []controlplane.DesiredDeployment{
+		{
+			DeploymentID:    "dep-1",
+			ReleaseID:       "rel-1",
+			ApplicationName: "Kaniko Source Proof",
+			ApplicationSlug: "kaniko-source-proof",
+			Image:           "kaniko:latest",
+			Port:            intPtr(8080),
+			Replicas:        1,
+			Revision:        1,
+		},
+	}
+
+	cfg := testConfig(t)
+	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	rec := New(client, manager, cfg, log)
+
+	// Tick 1: the Service apply is attempted, fails, and the failure is
+	// reported as the deployment's status.
+	rec.reconcile(context.Background())
+	assert.Equal(t, 1, manager.serviceApplyCalls("dep-1"), "first tick must attempt the Service apply")
+	status, ok := client.status("rel-1")
+	require.True(t, ok, "Service apply failure must be reported as deployment status")
+	assert.Equal(t, controlplane.StatusFailed, status.Status)
+	require.NotNil(t, status.ErrorMessage)
+	assert.Contains(t, *status.ErrorMessage, "Kaniko Source Proof")
+	t.Logf("reported status after Service failure: status=%q error=%q", status.Status, *status.ErrorMessage)
+
+	// Ticks 2 and 3, immediately after: backoff must skip the retry
+	// entirely — no new ApplyService call — so the failure is not
+	// re-attempted (and not re-logged) on every single tick.
+	rec.reconcile(context.Background())
+	rec.reconcile(context.Background())
+	assert.Equal(t, 1, manager.serviceApplyCalls("dep-1"),
+		"ApplyService must not be called again while backing off")
+
+	// Force the backoff window to have elapsed, as if real time had passed,
+	// and verify the retry actually happens (the mechanism is a genuine
+	// retry-with-backoff, not a permanent circuit breaker).
+	key := applyKey("service", "dep-1")
+	rec.stateMu.Lock()
+	rec.state.ApplyBackoffs[key].NextAttempt = time.Now().Add(-time.Second)
+	rec.stateMu.Unlock()
+
+	rec.reconcile(context.Background())
+	assert.Equal(t, 2, manager.serviceApplyCalls("dep-1"), "once backoff elapses, the apply must be retried")
+
+	failures := func() int {
+		rec.stateMu.RLock()
+		defer rec.stateMu.RUnlock()
+		return rec.state.ApplyBackoffs[key].Failures
+	}()
+	t.Logf("consecutive Service apply failures recorded: %d, next backoff: %s", failures, nextApplyBackoff(failures))
+	assert.Equal(t, 2, failures)
 }
 
 func TestReconciler_DeletesOrphanedDeployments(t *testing.T) {
