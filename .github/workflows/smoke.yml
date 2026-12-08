@@ -1,0 +1,140 @@
+name: smoke
+
+# Runs the full end-to-end smoke test (tools/smoke) against a real gateway,
+# real backend services, a real Postgres database, and a real kind
+# Kubernetes cluster with a real platform-agent Deployment -- the same
+# real-infrastructure test an operator runs locally via
+# `go run ./tools/smoke`, wired into CI so every pull request gets the same
+# guarantee automatically.
+on:
+  pull_request:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    env:
+      # Shared across every backend service's process below -- auth issues
+      # JWTs signed with this key, every other service (and the gateway)
+      # must validate with the exact same key. Generated fresh per run.
+      JWT_SIGNING_KEY: ci-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+      DATABASE_URL: postgres://platform:platform@localhost:5434/platform?sslmode=disable
+      ENVIRONMENT: development
+      LOG_LEVEL: info
+      GATEWAY_URL: http://localhost:8080
+      KIND_CLUSTER_NAME: bds
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+
+      - name: Install kind and kubectl
+        run: |
+          curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.23.0/kind-linux-amd64
+          chmod +x ./kind
+          sudo mv ./kind /usr/local/bin/kind
+          curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+          chmod +x ./kubectl
+          sudo mv ./kubectl /usr/local/bin/kubectl
+
+      - name: Create kind cluster
+        run: kind create cluster --name "$KIND_CLUSTER_NAME" --wait 120s
+
+      - name: Start Postgres (docker compose)
+        run: |
+          docker compose up -d postgres
+          echo "waiting for postgres to be healthy..."
+          for i in $(seq 1 30); do
+            if docker compose exec -T postgres pg_isready -U platform >/dev/null 2>&1; then
+              echo "postgres is ready"
+              break
+            fi
+            if [ "$i" -eq 30 ]; then
+              echo "::error::postgres never became ready"
+              docker compose logs postgres
+              exit 1
+            fi
+            sleep 2
+          done
+
+      - name: Build and load the platform-agent image into kind
+        run: |
+          docker build -t platform-agent:0.1.0 -f agents/platform-agent/Dockerfile agents/platform-agent
+          kind load docker-image platform-agent:0.1.0 --name "$KIND_CLUSTER_NAME"
+
+      - name: Start backend services + gateway
+        working-directory: backend
+        run: |
+          mkdir -p ../logs
+          declare -A PORTS=(
+            [auth]=8081 [tenant]=8082 [project]=8083 [audit]=8084 [cluster]=8085
+            [deployment]=8086 [secrets]=8087 [domain]=8088 [notification]=8089
+            [provisioning]=8090 [build]=8091 [observability]=8092
+          )
+          for svc in auth tenant project audit cluster deployment secrets domain notification provisioning build observability; do
+            HTTP_ADDR=":${PORTS[$svc]}" nohup go run "./services/${svc}/cmd/server" \
+              > "../logs/${svc}.log" 2>&1 &
+            sleep 0.3
+          done
+          # Gateway last, same as start-platform.ps1 -- it proxies to the
+          # per-service URLs above, which all default to localhost:808x.
+          HTTP_ADDR=":8080" nohup go run ./services/gateway/cmd/server \
+            > ../logs/gateway.log 2>&1 &
+
+      - name: Wait for every service to report healthy
+        run: |
+          declare -A PORTS=(
+            [auth]=8081 [tenant]=8082 [project]=8083 [audit]=8084 [cluster]=8085
+            [deployment]=8086 [secrets]=8087 [domain]=8088 [notification]=8089
+            [provisioning]=8090 [build]=8091 [observability]=8092 [gateway]=8080
+          )
+          for svc in "${!PORTS[@]}"; do
+            port="${PORTS[$svc]}"
+            echo "waiting for $svc on :$port ..."
+            for i in $(seq 1 60); do
+              if curl -sf "http://localhost:${port}/healthz" >/dev/null; then
+                echo "$svc healthy"
+                break
+              fi
+              if [ "$i" -eq 60 ]; then
+                echo "::error::$svc never became healthy; last log lines:"
+                tail -n 100 "logs/${svc}.log" || true
+                exit 1
+              fi
+              sleep 2
+            done
+          done
+
+      - name: Bootstrap a real org, cluster, and connected agent
+        run: |
+          chmod +x tools/smoke/ci-bootstrap.sh
+          KIND_NETWORK_GATEWAY_IP="$(docker network inspect kind -f '{{(index .IPAM.Config 0).Gateway}}')"
+          echo "kind docker network gateway: $KIND_NETWORK_GATEWAY_IP"
+          KIND_NETWORK_GATEWAY_IP="$KIND_NETWORK_GATEWAY_IP" \
+            tools/smoke/ci-bootstrap.sh >> "$GITHUB_ENV"
+
+      - name: Run the smoke test
+        env:
+          SMOKE_GATEWAY_URL: http://localhost:8080
+        run: go run ./tools/smoke
+
+      - name: Upload service logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-service-logs
+          path: logs/*.log
+          if-no-files-found: warn
+          retention-days: 7

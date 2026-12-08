@@ -227,6 +227,16 @@ type releaseListResp struct {
 	} `json:"items"`
 }
 
+type credentialResp struct {
+	ID string `json:"id"`
+}
+
+type provisioningRequestResp struct {
+	ID           string  `json:"id"`
+	Status       string  `json:"status"`
+	ErrorMessage *string `json:"errorMessage"`
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -609,7 +619,187 @@ func main() {
 		return status, "no duplicate series", nil
 	})
 
-	// --- 13. delete the test deployment and confirm cleanup ------------------
+	// --- 13. provisioning: invalid credential is rejected with a clear 422 --
+	//
+	// This exercises the real cloud-credential + provisioning-request flow
+	// end-to-end against the live gateway, using intentionally-fake AWS keys
+	// so the real AWS STS GetCallerIdentity call in the provisioning
+	// service's credential validation genuinely fails (InvalidClientTokenId)
+	// instead of being mocked -- the same "real output" guarantee as every
+	// other step in this smoke test.
+	var provCredentialID, provRequestID string
+	step("provisioning: create cloud credential with fake AWS keys", func() (int, string, error) {
+		if orgID == "" {
+			return 0, "", fmt.Errorf("skipped: no org from previous step")
+		}
+		suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
+		status, body, err := apiRequest("POST", "/v1/organizations/"+orgID+"/credentials", map[string]any{
+			"name":     "smoke-fake-aws-" + suffix,
+			"provider": "aws",
+			"credentials": map[string]string{
+				"accessKeyId":     "AKIAFAKEFAKEFAKEFAKE",
+				"secretAccessKey": "fakeSecretKeyNotReal1234567890abcdefgh",
+			},
+		})
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "create credential"); err != nil {
+			return status, "", err
+		}
+		var cr credentialResp
+		if err := json.Unmarshal(body, &cr); err != nil {
+			return status, "", fmt.Errorf("parse credential response: %w", err)
+		}
+		provCredentialID = cr.ID
+		if provCredentialID == "" {
+			return status, "", fmt.Errorf("credential response had no id: %s", truncate(string(body), 300))
+		}
+		return status, fmt.Sprintf("credentialId=%s", provCredentialID), nil
+	})
+
+	step("provisioning: create provisioning request using that credential", func() (int, string, error) {
+		if orgID == "" || provCredentialID == "" {
+			return 0, "", fmt.Errorf("skipped: no org/credential from previous step")
+		}
+		suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
+		status, body, err := apiRequest("POST", "/v1/organizations/"+orgID+"/provisioning", map[string]any{
+			"name":         "smoke-prov-fake-" + suffix,
+			"provider":     "aws",
+			"region":       "us-east-1",
+			"credentialId": provCredentialID,
+			"k8sVersion":   "1.29",
+			"nodePools": []map[string]any{{
+				"name":         "default",
+				"machineType":  "t3.medium",
+				"minNodes":     1,
+				"maxNodes":     1,
+				"desiredNodes": 1,
+				"diskSizeGb":   20,
+			}},
+		})
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "create provisioning request"); err != nil {
+			return status, "", err
+		}
+		var pr provisioningRequestResp
+		if err := json.Unmarshal(body, &pr); err != nil {
+			return status, "", fmt.Errorf("parse provisioning request response: %w", err)
+		}
+		provRequestID = pr.ID
+		if provRequestID == "" {
+			return status, "", fmt.Errorf("provisioning request response had no id: %s", truncate(string(body), 300))
+		}
+		return status, fmt.Sprintf("requestId=%s status=%s", provRequestID, pr.Status), nil
+	})
+
+	step("provisioning: generating terraform with fake keys returns a clear 422", func() (int, string, error) {
+		if orgID == "" || provRequestID == "" {
+			return 0, "", fmt.Errorf("skipped: no provisioning request from previous step")
+		}
+		status, body, err := apiRequest("POST", "/v1/organizations/"+orgID+"/provisioning/"+provRequestID+"/terraform", nil)
+		if err != nil {
+			return 0, "", err
+		}
+		if status != 422 {
+			return status, "", fmt.Errorf("expected 422 for an invalid credential, got %d: %s", status, truncate(string(body), 300))
+		}
+		var envelope struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(body, &envelope); err != nil {
+			return status, "", fmt.Errorf("parse error envelope: %w", err)
+		}
+		if envelope.Error.Message == "" {
+			return status, "", fmt.Errorf("422 response had no clear error message: %s", truncate(string(body), 300))
+		}
+		return status, fmt.Sprintf("422 %s: %s", envelope.Error.Code, truncate(envelope.Error.Message, 120)), nil
+	})
+
+	step("provisioning: request status becomes failed", func() (int, string, error) {
+		if orgID == "" || provRequestID == "" {
+			return 0, "", fmt.Errorf("skipped: no provisioning request from previous step")
+		}
+		status, body, err := apiRequest("GET", "/v1/organizations/"+orgID+"/provisioning/"+provRequestID, nil)
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "get provisioning request"); err != nil {
+			return status, "", err
+		}
+		var pr provisioningRequestResp
+		if err := json.Unmarshal(body, &pr); err != nil {
+			return status, "", fmt.Errorf("parse provisioning request response: %w", err)
+		}
+		if pr.Status != "failed" {
+			return status, "", fmt.Errorf("expected status=failed after rejected credential, got %q", pr.Status)
+		}
+		detail := "status=failed"
+		if pr.ErrorMessage != nil {
+			detail += fmt.Sprintf(" errorMessage=%q", truncate(*pr.ErrorMessage, 100))
+		}
+		return status, detail, nil
+	})
+
+	step("provisioning: retry on a failed request also returns a clear 422", func() (int, string, error) {
+		if orgID == "" || provRequestID == "" {
+			return 0, "", fmt.Errorf("skipped: no provisioning request from previous step")
+		}
+		status, body, err := apiRequest("POST", "/v1/organizations/"+orgID+"/provisioning/"+provRequestID+"/terraform", nil)
+		if err != nil {
+			return 0, "", err
+		}
+		if status != 422 {
+			return status, "", fmt.Errorf("expected 422 on retry with the same invalid credential, got %d: %s", status, truncate(string(body), 300))
+		}
+		// Re-confirm the request is still (or again) failed after the retry.
+		status2, body2, err := apiRequest("GET", "/v1/organizations/"+orgID+"/provisioning/"+provRequestID, nil)
+		if err != nil {
+			return status, "", err
+		}
+		if err := expect2xx(status2, body2, "get provisioning request after retry"); err != nil {
+			return status, "", err
+		}
+		var pr provisioningRequestResp
+		if err := json.Unmarshal(body2, &pr); err != nil {
+			return status, "", fmt.Errorf("parse provisioning request response: %w", err)
+		}
+		if pr.Status != "failed" {
+			return status, "", fmt.Errorf("expected status=failed after retry, got %q", pr.Status)
+		}
+		return status, "422 on retry, status remains failed", nil
+	})
+
+	step("provisioning: delete the fake credential and confirm cleanup", func() (int, string, error) {
+		if orgID == "" || provCredentialID == "" {
+			return 0, "", fmt.Errorf("skipped: no credential from previous step")
+		}
+		status, body, err := apiRequest("DELETE", "/v1/organizations/"+orgID+"/credentials/"+provCredentialID, nil)
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "delete credential"); err != nil {
+			return status, "", err
+		}
+		// Deleting it again must now return 404, not a crash/500 -- this is
+		// the specific regression this smoke step guards (see
+		// backend/libs/database/errors.go ErrNotFound).
+		status2, body2, err := apiRequest("DELETE", "/v1/organizations/"+orgID+"/credentials/"+provCredentialID, nil)
+		if err != nil {
+			return status, "", err
+		}
+		if status2 != 404 {
+			return status, "", fmt.Errorf("expected 404 deleting an already-deleted credential, got %d: %s", status2, truncate(string(body2), 300))
+		}
+		return status, "credential deleted, second delete correctly returns 404", nil
+	})
+
+	// --- 14. delete the test deployment and confirm cleanup ------------------
 	step("delete the test deployment and confirm cleanup", func() (int, string, error) {
 		if orgID == "" || deploymentID == "" {
 			return 0, "", fmt.Errorf("skipped: no deployment from previous step")
