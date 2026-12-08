@@ -471,6 +471,60 @@ func TestPodInventoryIngestAndFilter(t *testing.T) {
 	}
 }
 
+// TestPodInventoryRoundTripsContainerDetail verifies per-container
+// requests/limits/termination/usage survive ingest and are returned
+// verbatim as raw JSON (the cluster service never decodes them).
+func TestPodInventoryRoundTripsContainerDetail(t *testing.T) {
+	env := newTestEnv()
+	orgID, userID := uuid.NewString(), uuid.NewString()
+	cluster := env.createCluster(t, orgID, userID, "Pod cluster", "pod-cluster")
+	containersJSON := json.RawMessage(`[{"name":"api","requestsCpu":"100m","limitsCpu":"500m","limitsMemory":"512Mi","restartCount":2,"lastTerminationReason":"OOMKilled","lastExitCode":137,"usageCpuMillicores":250,"usageMemoryBytes":480000000}]`)
+	err := env.svc.IngestPodInventory(context.Background(), orgID, cluster.ID, PodInventoryRequest{
+		SnapshotID: uuid.NewString(), ObservedAt: env.now, ChunkCount: 1,
+		Pods: []ClusterPod{
+			{Namespace: "apps", Name: "api", Phase: "Running", PodCreatedAt: env.now.Add(-time.Minute), Containers: containersJSON},
+		},
+	})
+	if err != nil {
+		t.Fatalf("IngestPodInventory: %v", err)
+	}
+	pods, err := env.svc.ListPods(context.Background(), orgID, userID, cluster.ID, "", "")
+	if err != nil {
+		t.Fatalf("ListPods: %v", err)
+	}
+	if len(pods) != 1 {
+		t.Fatalf("pods = %d, want 1", len(pods))
+	}
+	var decoded []PodContainer
+	if err := json.Unmarshal(pods[0].Containers, &decoded); err != nil {
+		t.Fatalf("decode containers: %v", err)
+	}
+	if len(decoded) != 1 || decoded[0].Name != "api" || decoded[0].LastTerminationReason != "OOMKilled" ||
+		decoded[0].LastExitCode == nil || *decoded[0].LastExitCode != 137 ||
+		decoded[0].UsageCPUMillicores == nil || *decoded[0].UsageCPUMillicores != 250 {
+		t.Fatalf("unexpected decoded container: %+v", decoded)
+	}
+}
+
+func TestPodInventoryRejectsOversizedContainerDetail(t *testing.T) {
+	env := newTestEnv()
+	orgID, userID := uuid.NewString(), uuid.NewString()
+	cluster := env.createCluster(t, orgID, userID, "Pod cluster", "pod-cluster")
+	oversized := make(json.RawMessage, maxContainersJSONBytes+1)
+	for i := range oversized {
+		oversized[i] = ' '
+	}
+	err := env.svc.IngestPodInventory(context.Background(), orgID, cluster.ID, PodInventoryRequest{
+		SnapshotID: uuid.NewString(), ObservedAt: env.now, ChunkCount: 1,
+		Pods: []ClusterPod{
+			{Namespace: "apps", Name: "api", Phase: "Running", PodCreatedAt: env.now.Add(-time.Minute), Containers: oversized},
+		},
+	})
+	if err == nil || apperrors.From(err).Code != apperrors.CodeValidation {
+		t.Fatalf("expected validation error for oversized container detail, got %v", err)
+	}
+}
+
 func TestPodInventoryRejectsOversizedChunk(t *testing.T) {
 	env := newTestEnv()
 	pods := make([]ClusterPod, MaxPodInventoryChunk+1)

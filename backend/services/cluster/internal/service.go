@@ -25,6 +25,11 @@ const HeartbeatTimeout = 5 * time.Minute
 
 const MaxPodInventoryChunk = 500
 
+// maxContainersJSONBytes bounds a single pod's per-container detail blob
+// (requests/limits/termination/usage). This is a per-pod belt-and-suspenders
+// cap on top of the agent's overall payload-size chunking.
+const maxContainersJSONBytes = 16 * 1024
+
 // Deps are the cluster service dependencies.
 type Deps struct {
 	Clusters   ClusterStore
@@ -733,6 +738,9 @@ func (s *Service) IngestPodInventory(ctx context.Context, orgID, clusterID strin
 	for _, pod := range req.Pods {
 		if pod.Namespace == "" || pod.Name == "" || pod.PodCreatedAt.IsZero() {
 			return apperrors.Validation("pod namespace, name, and createdAt are required")
+		}
+		if len(pod.Containers) > maxContainersJSONBytes {
+			return apperrors.Validation("pod container detail exceeds size cap")
 		}
 		if (pod.Phase == "Succeeded" || pod.Phase == "Failed") &&
 			pod.PodCreatedAt.Before(req.ObservedAt.Add(-time.Hour)) {

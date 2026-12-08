@@ -83,24 +83,47 @@ type Heartbeat struct {
 
 // ClusterPod is the latest pod inventory reported by a cluster agent.
 type ClusterPod struct {
-	ID              string    `db:"id" json:"id"`
-	OrgID           string    `db:"org_id" json:"organizationId"`
-	ClusterID       string    `db:"cluster_id" json:"clusterId"`
-	Namespace       string    `db:"namespace" json:"namespace"`
-	Name            string    `db:"name" json:"name"`
-	Phase           string    `db:"phase" json:"phase"`
-	ReadyContainers int       `db:"ready_containers" json:"readyContainers"`
-	TotalContainers int       `db:"total_containers" json:"totalContainers"`
-	RestartCount    int       `db:"restart_count" json:"restartCount"`
-	NodeName        string    `db:"node_name" json:"node"`
-	PodCreatedAt    time.Time `db:"pod_created_at" json:"createdAt"`
-	OwnerKind       string    `db:"owner_kind" json:"ownerKind,omitempty"`
-	OwnerName       string    `db:"owner_name" json:"ownerName,omitempty"`
-	DeploymentID    *string   `db:"deployment_id" json:"deploymentId,omitempty"`
-	SnapshotID      string    `db:"snapshot_id" json:"-"`
-	ObservedAt      time.Time `db:"observed_at" json:"observedAt"`
-	CreatedAt       time.Time `db:"created_at" json:"-"`
-	UpdatedAt       time.Time `db:"updated_at" json:"-"`
+	ID              string          `db:"id" json:"id"`
+	OrgID           string          `db:"org_id" json:"organizationId"`
+	ClusterID       string          `db:"cluster_id" json:"clusterId"`
+	Namespace       string          `db:"namespace" json:"namespace"`
+	Name            string          `db:"name" json:"name"`
+	Phase           string          `db:"phase" json:"phase"`
+	ReadyContainers int             `db:"ready_containers" json:"readyContainers"`
+	TotalContainers int             `db:"total_containers" json:"totalContainers"`
+	RestartCount    int             `db:"restart_count" json:"restartCount"`
+	NodeName        string          `db:"node_name" json:"node"`
+	PodCreatedAt    time.Time       `db:"pod_created_at" json:"createdAt"`
+	OwnerKind       string          `db:"owner_kind" json:"ownerKind,omitempty"`
+	OwnerName       string          `db:"owner_name" json:"ownerName,omitempty"`
+	DeploymentID    *string         `db:"deployment_id" json:"deploymentId,omitempty"`
+	// Containers holds per-container resource shape (requests/limits), the
+	// last termination (reason/exit code), restart count, and — when
+	// metrics-server is available — live CPU/memory usage. Stored as raw
+	// JSON because it is produced and consumed verbatim by the agent and the
+	// frontend; the cluster service never needs to query inside it.
+	Containers  json.RawMessage `db:"containers" json:"containers,omitempty"`
+	SnapshotID  string          `db:"snapshot_id" json:"-"`
+	ObservedAt  time.Time       `db:"observed_at" json:"observedAt"`
+	CreatedAt   time.Time       `db:"created_at" json:"-"`
+	UpdatedAt   time.Time       `db:"updated_at" json:"-"`
+}
+
+// PodContainer mirrors the agent's controlplane.PodContainer wire shape. It
+// is defined here only for validation/size-capping of inbound payloads; the
+// cluster service stores and returns Containers as raw JSON (see ClusterPod)
+// rather than round-tripping through this struct.
+type PodContainer struct {
+	Name                  string `json:"name"`
+	RequestsCPU           string `json:"requestsCpu,omitempty"`
+	RequestsMemory        string `json:"requestsMemory,omitempty"`
+	LimitsCPU             string `json:"limitsCpu,omitempty"`
+	LimitsMemory          string `json:"limitsMemory,omitempty"`
+	RestartCount          int32  `json:"restartCount"`
+	LastTerminationReason string `json:"lastTerminationReason,omitempty"`
+	LastExitCode          *int32 `json:"lastExitCode,omitempty"`
+	UsageCPUMillicores    *int64 `json:"usageCpuMillicores,omitempty"`
+	UsageMemoryBytes      *int64 `json:"usageMemoryBytes,omitempty"`
 }
 
 type PodInventoryRequest struct {

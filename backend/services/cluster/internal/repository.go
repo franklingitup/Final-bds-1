@@ -357,14 +357,14 @@ func (r *podRepo) UpsertChunk(ctx context.Context, orgID, clusterID, snapshotID 
 INSERT INTO cluster_pods (
     id, org_id, cluster_id, namespace, name, phase, ready_containers,
     total_containers, restart_count, node_name, pod_created_at, owner_kind,
-    owner_name, deployment_id, snapshot_id, observed_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+    owner_name, deployment_id, containers, snapshot_id, observed_at
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
 ON CONFLICT (cluster_id, namespace, name) DO UPDATE SET
     phase=EXCLUDED.phase, ready_containers=EXCLUDED.ready_containers,
     total_containers=EXCLUDED.total_containers, restart_count=EXCLUDED.restart_count,
     node_name=EXCLUDED.node_name, pod_created_at=EXCLUDED.pod_created_at,
     owner_kind=EXCLUDED.owner_kind, owner_name=EXCLUDED.owner_name,
-    deployment_id=EXCLUDED.deployment_id,
+    deployment_id=EXCLUDED.deployment_id, containers=EXCLUDED.containers,
     snapshot_id=EXCLUDED.snapshot_id, observed_at=EXCLUDED.observed_at, updated_at=now()
 WHERE cluster_pods.org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
   AND cluster_pods.cluster_id = EXCLUDED.cluster_id`
@@ -373,10 +373,14 @@ WHERE cluster_pods.org_id = NULLIF(current_setting('app.current_org_id', true), 
 		if p.ID == "" {
 			p.ID = uuid.NewString()
 		}
+		containers := p.Containers
+		if len(containers) == 0 {
+			containers = []byte("[]")
+		}
 		if _, err := r.db.Conn(ctx).Exec(ctx, upsert,
 			p.ID, orgID, clusterID, p.Namespace, p.Name, p.Phase,
 			p.ReadyContainers, p.TotalContainers, p.RestartCount, p.NodeName,
-			p.PodCreatedAt, p.OwnerKind, p.OwnerName, p.DeploymentID, snapshotID, observedAt,
+			p.PodCreatedAt, p.OwnerKind, p.OwnerName, p.DeploymentID, containers, snapshotID, observedAt,
 		); err != nil {
 			return database.MapError(err)
 		}
