@@ -58,11 +58,12 @@ CREATE INDEX IF NOT EXISTS argo_applications_org_idx
 CREATE INDEX IF NOT EXISTS argo_applications_observed_idx
     ON argo_applications (observed_at NULLS FIRST);
 
-CREATE TRIGGER argo_applications_set_updated_at
+CREATE OR REPLACE TRIGGER argo_applications_set_updated_at
     BEFORE UPDATE ON argo_applications
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE argo_applications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE argo_applications FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON argo_applications;
 CREATE POLICY tenant_isolation ON argo_applications
     USING (org_id = current_setting('app.current_org_id', true)::uuid);

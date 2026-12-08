@@ -27,11 +27,12 @@ CREATE INDEX IF NOT EXISTS organization_members_org_created_idx
 CREATE INDEX IF NOT EXISTS organization_members_user_idx
     ON organization_members (user_id);
 
-CREATE TRIGGER organization_members_set_updated_at
+CREATE OR REPLACE TRIGGER organization_members_set_updated_at
     BEFORE UPDATE ON organization_members
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE organization_members ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON organization_members;
 CREATE POLICY tenant_isolation ON organization_members
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -66,10 +67,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS organization_invitations_pending_idx
 CREATE INDEX IF NOT EXISTS organization_invitations_org_created_idx
     ON organization_invitations (org_id, created_at DESC, id DESC);
 
-CREATE TRIGGER organization_invitations_set_updated_at
+CREATE OR REPLACE TRIGGER organization_invitations_set_updated_at
     BEFORE UPDATE ON organization_invitations
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE organization_invitations ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON organization_invitations;
 CREATE POLICY tenant_isolation ON organization_invitations
     USING (org_id = current_setting('app.current_org_id', true)::uuid);

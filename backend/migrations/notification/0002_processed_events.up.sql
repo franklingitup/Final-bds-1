@@ -19,5 +19,6 @@ CREATE INDEX IF NOT EXISTS notification_processed_events_org_idx
     ON notification_processed_events (org_id, processed_at DESC);
 
 ALTER TABLE notification_processed_events ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON notification_processed_events;
 CREATE POLICY tenant_isolation ON notification_processed_events
     USING (org_id = current_setting('app.current_org_id', true)::uuid);

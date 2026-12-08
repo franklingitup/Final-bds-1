@@ -36,11 +36,12 @@ CREATE INDEX IF NOT EXISTS project_members_project_created_idx
 CREATE INDEX IF NOT EXISTS project_members_org_user_idx
     ON project_members (org_id, user_id);
 
-CREATE TRIGGER project_members_set_updated_at
+CREATE OR REPLACE TRIGGER project_members_set_updated_at
     BEFORE UPDATE ON project_members
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 -- Row-level security keyed on org_id for tenant isolation.
 ALTER TABLE project_members ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON project_members;
 CREATE POLICY tenant_isolation ON project_members
     USING (org_id = current_setting('app.current_org_id', true)::uuid);

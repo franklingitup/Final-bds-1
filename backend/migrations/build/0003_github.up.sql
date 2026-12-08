@@ -45,11 +45,12 @@ CREATE INDEX IF NOT EXISTS github_connections_org_idx
 CREATE INDEX IF NOT EXISTS github_connections_user_idx
     ON github_connections (github_user_id);
 
-CREATE TRIGGER github_connections_set_updated_at
+CREATE OR REPLACE TRIGGER github_connections_set_updated_at
     BEFORE UPDATE ON github_connections
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE github_connections ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON github_connections;
 CREATE POLICY tenant_isolation ON github_connections
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -112,11 +113,12 @@ CREATE INDEX IF NOT EXISTS github_repositories_connection_idx
 CREATE INDEX IF NOT EXISTS github_repositories_full_name_idx
     ON github_repositories (full_name);
 
-CREATE TRIGGER github_repositories_set_updated_at
+CREATE OR REPLACE TRIGGER github_repositories_set_updated_at
     BEFORE UPDATE ON github_repositories
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE github_repositories ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON github_repositories;
 CREATE POLICY tenant_isolation ON github_repositories
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -155,11 +157,12 @@ CREATE INDEX IF NOT EXISTS github_webhooks_repository_idx
 CREATE INDEX IF NOT EXISTS github_webhooks_org_idx
     ON github_webhooks (org_id);
 
-CREATE TRIGGER github_webhooks_set_updated_at
+CREATE OR REPLACE TRIGGER github_webhooks_set_updated_at
     BEFORE UPDATE ON github_webhooks
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE github_webhooks ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON github_webhooks;
 CREATE POLICY tenant_isolation ON github_webhooks
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -208,6 +211,7 @@ CREATE INDEX IF NOT EXISTS github_webhook_deliveries_delivery_id_idx
     ON github_webhook_deliveries (github_delivery_id);
 
 ALTER TABLE github_webhook_deliveries ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON github_webhook_deliveries;
 CREATE POLICY tenant_isolation ON github_webhook_deliveries
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 

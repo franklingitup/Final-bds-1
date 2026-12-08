@@ -36,11 +36,12 @@ CREATE INDEX IF NOT EXISTS desired_states_cluster_idx
 CREATE INDEX IF NOT EXISTS desired_states_org_idx
     ON desired_states (org_id);
 
-CREATE TRIGGER desired_states_set_updated_at
+CREATE OR REPLACE TRIGGER desired_states_set_updated_at
     BEFORE UPDATE ON desired_states
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE desired_states ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON desired_states;
 CREATE POLICY tenant_isolation ON desired_states
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -90,11 +91,12 @@ CREATE INDEX IF NOT EXISTS pipeline_runs_org_idx
 CREATE INDEX IF NOT EXISTS pipeline_runs_status_idx
     ON pipeline_runs (status) WHERE status IN ('pending', 'building', 'deploying');
 
-CREATE TRIGGER pipeline_runs_set_updated_at
+CREATE OR REPLACE TRIGGER pipeline_runs_set_updated_at
     BEFORE UPDATE ON pipeline_runs
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE pipeline_runs ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON pipeline_runs;
 CREATE POLICY tenant_isolation ON pipeline_runs
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -118,6 +120,7 @@ CREATE INDEX IF NOT EXISTS pipeline_events_run_idx
     ON pipeline_events (pipeline_run_id, created_at);
 
 ALTER TABLE pipeline_events ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON pipeline_events;
 CREATE POLICY tenant_isolation ON pipeline_events
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -152,5 +155,6 @@ CREATE INDEX IF NOT EXISTS deployment_metrics_org_idx
     ON deployment_metrics (org_id);
 
 ALTER TABLE deployment_metrics ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON deployment_metrics;
 CREATE POLICY tenant_isolation ON deployment_metrics
     USING (org_id = current_setting('app.current_org_id', true)::uuid);

@@ -47,11 +47,12 @@ CREATE INDEX IF NOT EXISTS domains_deployment_idx
 CREATE INDEX IF NOT EXISTS domains_verification_idx
     ON domains (verification_status) WHERE verification_status IN ('pending', 'verifying');
 
-CREATE TRIGGER domains_set_updated_at
+CREATE OR REPLACE TRIGGER domains_set_updated_at
     BEFORE UPDATE ON domains
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE domains ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON domains;
 CREATE POLICY tenant_isolation ON domains
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -100,11 +101,12 @@ CREATE INDEX IF NOT EXISTS certificates_domain_idx
 CREATE INDEX IF NOT EXISTS certificates_expiry_idx
     ON certificates (expires_at) WHERE status = 'active';
 
-CREATE TRIGGER certificates_set_updated_at
+CREATE OR REPLACE TRIGGER certificates_set_updated_at
     BEFORE UPDATE ON certificates
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE certificates ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON certificates;
 CREATE POLICY tenant_isolation ON certificates
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -136,6 +138,7 @@ CREATE INDEX IF NOT EXISTS acme_challenges_domain_idx
     ON acme_challenges (domain_id);
 
 ALTER TABLE acme_challenges ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON acme_challenges;
 CREATE POLICY tenant_isolation ON acme_challenges
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -184,11 +187,12 @@ CREATE INDEX IF NOT EXISTS ingress_records_cluster_idx
 CREATE INDEX IF NOT EXISTS ingress_records_domain_idx
     ON ingress_records (domain_id);
 
-CREATE TRIGGER ingress_records_set_updated_at
+CREATE OR REPLACE TRIGGER ingress_records_set_updated_at
     BEFORE UPDATE ON ingress_records
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE ingress_records ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON ingress_records;
 CREATE POLICY tenant_isolation ON ingress_records
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -212,5 +216,6 @@ CREATE INDEX IF NOT EXISTS domain_events_domain_idx
     ON domain_events (domain_id, created_at DESC);
 
 ALTER TABLE domain_events ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON domain_events;
 CREATE POLICY tenant_isolation ON domain_events
     USING (org_id = current_setting('app.current_org_id', true)::uuid);

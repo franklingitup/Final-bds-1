@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS users (
     updated_at            TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE TRIGGER users_set_updated_at
+CREATE OR REPLACE TRIGGER users_set_updated_at
     BEFORE UPDATE ON users
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
@@ -92,11 +92,12 @@ CREATE TABLE IF NOT EXISTS service_accounts (
 CREATE INDEX IF NOT EXISTS service_accounts_org_created_idx
     ON service_accounts (org_id, created_at DESC, id DESC);
 
-CREATE TRIGGER service_accounts_set_updated_at
+CREATE OR REPLACE TRIGGER service_accounts_set_updated_at
     BEFORE UPDATE ON service_accounts
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE service_accounts ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON service_accounts;
 CREATE POLICY tenant_isolation ON service_accounts
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -125,10 +126,11 @@ CREATE INDEX IF NOT EXISTS api_tokens_org_created_idx
 CREATE INDEX IF NOT EXISTS api_tokens_sa_idx
     ON api_tokens (service_account_id);
 
-CREATE TRIGGER api_tokens_set_updated_at
+CREATE OR REPLACE TRIGGER api_tokens_set_updated_at
     BEFORE UPDATE ON api_tokens
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE api_tokens ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON api_tokens;
 CREATE POLICY tenant_isolation ON api_tokens
     USING (org_id = current_setting('app.current_org_id', true)::uuid);

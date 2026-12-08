@@ -47,11 +47,12 @@ CREATE INDEX IF NOT EXISTS clusters_heartbeat_idx
     ON clusters (last_heartbeat_at)
     WHERE status = 'connected';
 
-CREATE TRIGGER clusters_set_updated_at
+CREATE OR REPLACE TRIGGER clusters_set_updated_at
     BEFORE UPDATE ON clusters
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE clusters ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON clusters;
 CREATE POLICY tenant_isolation ON clusters
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -85,11 +86,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS cluster_registration_tokens_active_idx
 CREATE INDEX IF NOT EXISTS cluster_registration_tokens_hash_idx
     ON cluster_registration_tokens (token_hash);
 
-CREATE TRIGGER cluster_registration_tokens_set_updated_at
+CREATE OR REPLACE TRIGGER cluster_registration_tokens_set_updated_at
     BEFORE UPDATE ON cluster_registration_tokens
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE cluster_registration_tokens ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON cluster_registration_tokens;
 CREATE POLICY tenant_isolation ON cluster_registration_tokens
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -124,5 +126,6 @@ CREATE INDEX IF NOT EXISTS cluster_heartbeats_time_idx
     ON cluster_heartbeats (received_at);
 
 ALTER TABLE cluster_heartbeats ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON cluster_heartbeats;
 CREATE POLICY tenant_isolation ON cluster_heartbeats
     USING (org_id = current_setting('app.current_org_id', true)::uuid);

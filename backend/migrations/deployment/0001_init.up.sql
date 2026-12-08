@@ -26,11 +26,12 @@ CREATE INDEX IF NOT EXISTS applications_org_created_idx
 CREATE INDEX IF NOT EXISTS applications_project_idx
     ON applications (project_id, created_at DESC);
 
-CREATE TRIGGER applications_set_updated_at
+CREATE OR REPLACE TRIGGER applications_set_updated_at
     BEFORE UPDATE ON applications
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE applications ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON applications;
 CREATE POLICY tenant_isolation ON applications
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -75,11 +76,12 @@ CREATE INDEX IF NOT EXISTS deployments_app_created_idx
 CREATE INDEX IF NOT EXISTS deployments_cluster_idx
     ON deployments (cluster_id, status);
 
-CREATE TRIGGER deployments_set_updated_at
+CREATE OR REPLACE TRIGGER deployments_set_updated_at
     BEFORE UPDATE ON deployments
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE deployments ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON deployments;
 CREATE POLICY tenant_isolation ON deployments
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -116,6 +118,7 @@ CREATE INDEX IF NOT EXISTS releases_deployment_rev_idx
     ON releases (deployment_id, revision DESC);
 
 ALTER TABLE releases ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON releases;
 CREATE POLICY tenant_isolation ON releases
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -140,6 +143,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE TRIGGER releases_immutable
+CREATE OR REPLACE TRIGGER releases_immutable
     BEFORE UPDATE OR DELETE ON releases
     FOR EACH ROW EXECUTE FUNCTION prevent_release_modification();

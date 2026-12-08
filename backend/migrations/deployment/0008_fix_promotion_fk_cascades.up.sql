@@ -29,9 +29,9 @@
 -- via cascade from deployments, so CASCADE on release_id has no downside.
 
 ALTER TABLE promotion_requests
-    DROP CONSTRAINT promotion_requests_release_id_fkey,
-    DROP CONSTRAINT promotion_requests_from_environment_id_fkey,
-    DROP CONSTRAINT promotion_requests_to_environment_id_fkey;
+    DROP CONSTRAINT IF EXISTS promotion_requests_release_id_fkey,
+    DROP CONSTRAINT IF EXISTS promotion_requests_from_environment_id_fkey,
+    DROP CONSTRAINT IF EXISTS promotion_requests_to_environment_id_fkey;
 
 ALTER TABLE promotion_requests
     ADD CONSTRAINT promotion_requests_release_id_fkey

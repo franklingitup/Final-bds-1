@@ -29,11 +29,12 @@ CREATE TABLE IF NOT EXISTS notification_channels (
 CREATE INDEX IF NOT EXISTS notification_channels_org_idx
     ON notification_channels (org_id, enabled);
 
-CREATE TRIGGER notification_channels_set_updated_at
+CREATE OR REPLACE TRIGGER notification_channels_set_updated_at
     BEFORE UPDATE ON notification_channels
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE notification_channels ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON notification_channels;
 CREATE POLICY tenant_isolation ON notification_channels
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -66,18 +67,19 @@ CREATE TABLE IF NOT EXISTS notification_templates (
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 ); 
 
-CREATE UNIQUE INDEX notification_templates_org_name_idx
+CREATE UNIQUE INDEX IF NOT EXISTS notification_templates_org_name_idx
     ON notification_templates (COALESCE(org_id, '00000000-0000-0000-0000-000000000000'::uuid), name);
 
 CREATE INDEX IF NOT EXISTS notification_templates_event_idx
     ON notification_templates (event_type, is_default);
 
-CREATE TRIGGER notification_templates_set_updated_at
+CREATE OR REPLACE TRIGGER notification_templates_set_updated_at
     BEFORE UPDATE ON notification_templates
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 -- System templates don't use RLS (org_id is NULL)
 ALTER TABLE notification_templates ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON notification_templates;
 CREATE POLICY tenant_isolation ON notification_templates
     USING (org_id IS NULL OR org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -110,11 +112,12 @@ CREATE TABLE IF NOT EXISTS notification_preferences (
 CREATE INDEX IF NOT EXISTS notification_preferences_user_idx
     ON notification_preferences (org_id, user_id);
 
-CREATE TRIGGER notification_preferences_set_updated_at
+CREATE OR REPLACE TRIGGER notification_preferences_set_updated_at
     BEFORE UPDATE ON notification_preferences
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE notification_preferences ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON notification_preferences;
 CREATE POLICY tenant_isolation ON notification_preferences
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -158,6 +161,7 @@ CREATE INDEX IF NOT EXISTS notifications_status_idx
     ON notifications (status) WHERE status IN ('pending', 'sending');
 
 ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON notifications;
 CREATE POLICY tenant_isolation ON notifications
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -206,11 +210,12 @@ CREATE INDEX IF NOT EXISTS notification_deliveries_status_idx
 CREATE INDEX IF NOT EXISTS notification_deliveries_channel_idx
     ON notification_deliveries (channel_id, status);
 
-CREATE TRIGGER notification_deliveries_set_updated_at
+CREATE OR REPLACE TRIGGER notification_deliveries_set_updated_at
     BEFORE UPDATE ON notification_deliveries
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE notification_deliveries ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON notification_deliveries;
 CREATE POLICY tenant_isolation ON notification_deliveries
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -250,6 +255,7 @@ CREATE INDEX IF NOT EXISTS notification_dlq_status_idx
     ON notification_dlq (status) WHERE status = 'failed';
 
 ALTER TABLE notification_dlq ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON notification_dlq;
 CREATE POLICY tenant_isolation ON notification_dlq
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -290,10 +296,11 @@ CREATE TABLE IF NOT EXISTS webhook_subscriptions (
 CREATE INDEX IF NOT EXISTS webhook_subscriptions_org_idx
     ON webhook_subscriptions (org_id, enabled);
 
-CREATE TRIGGER webhook_subscriptions_set_updated_at
+CREATE OR REPLACE TRIGGER webhook_subscriptions_set_updated_at
     BEFORE UPDATE ON webhook_subscriptions
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE webhook_subscriptions ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON webhook_subscriptions;
 CREATE POLICY tenant_isolation ON webhook_subscriptions
     USING (org_id = current_setting('app.current_org_id', true)::uuid);

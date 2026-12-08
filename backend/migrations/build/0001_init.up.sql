@@ -33,11 +33,12 @@ CREATE INDEX IF NOT EXISTS git_repositories_org_idx
 CREATE INDEX IF NOT EXISTS git_repositories_project_idx
     ON git_repositories (project_id);
 
-CREATE TRIGGER git_repositories_set_updated_at
+CREATE OR REPLACE TRIGGER git_repositories_set_updated_at
     BEFORE UPDATE ON git_repositories
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE git_repositories ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON git_repositories;
 CREATE POLICY tenant_isolation ON git_repositories
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -107,11 +108,12 @@ CREATE INDEX IF NOT EXISTS builds_repository_idx
 CREATE INDEX IF NOT EXISTS builds_parent_idx
     ON builds (parent_build_id);
 
-CREATE TRIGGER builds_set_updated_at
+CREATE OR REPLACE TRIGGER builds_set_updated_at
     BEFORE UPDATE ON builds
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE builds ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON builds;
 CREATE POLICY tenant_isolation ON builds
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -142,6 +144,7 @@ CREATE INDEX IF NOT EXISTS build_logs_org_idx
     ON build_logs (org_id);
 
 ALTER TABLE build_logs ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON build_logs;
 CREATE POLICY tenant_isolation ON build_logs
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -188,6 +191,7 @@ CREATE INDEX IF NOT EXISTS build_artifacts_digest_idx
     ON build_artifacts (image_digest);
 
 ALTER TABLE build_artifacts ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON build_artifacts;
 CREATE POLICY tenant_isolation ON build_artifacts
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 

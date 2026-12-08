@@ -60,13 +60,14 @@ CREATE INDEX IF NOT EXISTS secrets_org_created_idx
     WHERE deleted_at IS NULL;
 
 -- Auto-update updated_at timestamp
-CREATE TRIGGER secrets_set_updated_at
+CREATE OR REPLACE TRIGGER secrets_set_updated_at
     BEFORE UPDATE ON secrets
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 -- Row-Level Security: tenant isolation using org_id
 ALTER TABLE secrets ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS tenant_isolation ON secrets;
 CREATE POLICY tenant_isolation ON secrets
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -91,5 +92,6 @@ CREATE INDEX IF NOT EXISTS secret_access_logs_org_idx
 
 ALTER TABLE secret_access_logs ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS tenant_isolation ON secret_access_logs;
 CREATE POLICY tenant_isolation ON secret_access_logs
     USING (org_id = current_setting('app.current_org_id', true)::uuid);

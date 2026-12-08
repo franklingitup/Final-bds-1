@@ -37,11 +37,12 @@ CREATE TABLE IF NOT EXISTS metric_definitions (
 CREATE INDEX IF NOT EXISTS metric_definitions_org_idx
     ON metric_definitions (org_id);
 
-CREATE TRIGGER metric_definitions_set_updated_at
+CREATE OR REPLACE TRIGGER metric_definitions_set_updated_at
     BEFORE UPDATE ON metric_definitions
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE metric_definitions ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON metric_definitions;
 CREATE POLICY tenant_isolation ON metric_definitions
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -77,6 +78,7 @@ CREATE INDEX IF NOT EXISTS metric_samples_time_idx
 
 
 ALTER TABLE metric_samples ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON metric_samples;
 CREATE POLICY tenant_isolation ON metric_samples
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -116,11 +118,12 @@ CREATE INDEX IF NOT EXISTS log_streams_resource_idx
 CREATE INDEX IF NOT EXISTS log_streams_status_idx
     ON log_streams (status) WHERE status = 'active';
 
-CREATE TRIGGER log_streams_set_updated_at
+CREATE OR REPLACE TRIGGER log_streams_set_updated_at
     BEFORE UPDATE ON log_streams
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE log_streams ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON log_streams;
 CREATE POLICY tenant_isolation ON log_streams
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -152,11 +155,12 @@ CREATE TABLE IF NOT EXISTS log_queries (
 CREATE INDEX IF NOT EXISTS log_queries_org_idx
     ON log_queries (org_id, created_at DESC);
 
-CREATE TRIGGER log_queries_set_updated_at
+CREATE OR REPLACE TRIGGER log_queries_set_updated_at
     BEFORE UPDATE ON log_queries
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE log_queries ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON log_queries;
 CREATE POLICY tenant_isolation ON log_queries
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -198,11 +202,12 @@ CREATE INDEX IF NOT EXISTS dashboards_org_idx
 CREATE INDEX IF NOT EXISTS dashboards_resource_idx
     ON dashboards (org_id, resource_type, resource_id) WHERE resource_type IS NOT NULL;
 
-CREATE TRIGGER dashboards_set_updated_at
+CREATE OR REPLACE TRIGGER dashboards_set_updated_at
     BEFORE UPDATE ON dashboards
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE dashboards ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON dashboards;
 CREATE POLICY tenant_isolation ON dashboards
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -247,11 +252,12 @@ CREATE INDEX IF NOT EXISTS health_checks_resource_idx
 CREATE INDEX IF NOT EXISTS health_checks_status_idx
     ON health_checks (status) WHERE status IN ('degraded', 'unhealthy');
 
-CREATE TRIGGER health_checks_set_updated_at
+CREATE OR REPLACE TRIGGER health_checks_set_updated_at
     BEFORE UPDATE ON health_checks
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE health_checks ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON health_checks;
 CREATE POLICY tenant_isolation ON health_checks
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -292,6 +298,7 @@ CREATE INDEX IF NOT EXISTS observability_events_type_idx
     ON observability_events (org_id, event_type, occurred_at DESC);
 
 ALTER TABLE observability_events ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON observability_events;
 CREATE POLICY tenant_isolation ON observability_events
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -337,11 +344,12 @@ CREATE TABLE IF NOT EXISTS alert_rules (
 CREATE INDEX IF NOT EXISTS alert_rules_org_idx
     ON alert_rules (org_id, enabled) WHERE enabled = true;
 
-CREATE TRIGGER alert_rules_set_updated_at
+CREATE OR REPLACE TRIGGER alert_rules_set_updated_at
     BEFORE UPDATE ON alert_rules
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE alert_rules ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON alert_rules;
 CREATE POLICY tenant_isolation ON alert_rules
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -373,5 +381,6 @@ CREATE INDEX IF NOT EXISTS alert_history_org_idx
     ON alert_history (org_id, fired_at DESC);
 
 ALTER TABLE alert_history ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON alert_history;
 CREATE POLICY tenant_isolation ON alert_history
     USING (org_id = current_setting('app.current_org_id', true)::uuid);

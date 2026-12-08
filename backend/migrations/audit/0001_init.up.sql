@@ -47,12 +47,13 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE TRIGGER audit_logs_block_mutation
+CREATE OR REPLACE TRIGGER audit_logs_block_mutation
     BEFORE UPDATE OR DELETE ON audit_logs
     FOR EACH ROW EXECUTE FUNCTION audit_logs_immutable();
 
 -- Tenant isolation. org_id is TEXT so the comparison is against the raw session
 -- variable (no ::uuid cast), allowing both UUID orgs and the "platform" org.
 ALTER TABLE audit_logs ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON audit_logs;
 CREATE POLICY tenant_isolation ON audit_logs
     USING (org_id = current_setting('app.current_org_id', true));

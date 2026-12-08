@@ -27,12 +27,13 @@ CREATE TABLE IF NOT EXISTS organizations (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE TRIGGER organizations_set_updated_at
+CREATE OR REPLACE TRIGGER organizations_set_updated_at
     BEFORE UPDATE ON organizations
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 -- The organization root isolates on its own id.
 ALTER TABLE organizations ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON organizations;
 CREATE POLICY tenant_isolation ON organizations
     USING (id = current_setting('app.current_org_id', true)::uuid);
 
@@ -54,10 +55,11 @@ CREATE TABLE IF NOT EXISTS projects (
 CREATE INDEX IF NOT EXISTS projects_org_created_idx
     ON projects (org_id, created_at DESC, id DESC);
 
-CREATE TRIGGER projects_set_updated_at
+CREATE OR REPLACE TRIGGER projects_set_updated_at
     BEFORE UPDATE ON projects
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON projects;
 CREATE POLICY tenant_isolation ON projects
     USING (org_id = current_setting('app.current_org_id', true)::uuid);

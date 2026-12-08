@@ -29,11 +29,12 @@ CREATE TABLE IF NOT EXISTS org_sso_configs (
 
 CREATE INDEX IF NOT EXISTS org_sso_configs_org_idx ON org_sso_configs (org_id);
 
-CREATE TRIGGER org_sso_configs_set_updated_at
+CREATE OR REPLACE TRIGGER org_sso_configs_set_updated_at
     BEFORE UPDATE ON org_sso_configs
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE org_sso_configs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE org_sso_configs FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON org_sso_configs;
 CREATE POLICY tenant_isolation ON org_sso_configs
     USING (org_id = current_setting('app.current_org_id', true)::uuid);

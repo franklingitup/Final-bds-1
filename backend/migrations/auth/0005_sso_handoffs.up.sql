@@ -15,6 +15,7 @@ CREATE INDEX IF NOT EXISTS sso_login_states_expiry_idx
 
 ALTER TABLE sso_login_states ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sso_login_states FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON sso_login_states;
 CREATE POLICY tenant_isolation ON sso_login_states
     USING (org_id = current_setting('app.current_org_id', true)::uuid)
     WITH CHECK (org_id = current_setting('app.current_org_id', true)::uuid);
@@ -37,6 +38,7 @@ CREATE INDEX IF NOT EXISTS sso_exchange_codes_expiry_idx
 
 ALTER TABLE sso_exchange_codes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sso_exchange_codes FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON sso_exchange_codes;
 CREATE POLICY tenant_isolation ON sso_exchange_codes
     USING (org_id = current_setting('app.current_org_id', true)::uuid)
     WITH CHECK (org_id = current_setting('app.current_org_id', true)::uuid);

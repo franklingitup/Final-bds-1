@@ -1,4 +1,4 @@
-CREATE TABLE cluster_pods (
+CREATE TABLE IF NOT EXISTS cluster_pods (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     cluster_id UUID NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,
@@ -20,12 +20,13 @@ CREATE TABLE cluster_pods (
     UNIQUE (cluster_id, namespace, name)
 );
 
-CREATE INDEX idx_cluster_pods_org_cluster ON cluster_pods (org_id, cluster_id);
-CREATE INDEX idx_cluster_pods_cluster_phase ON cluster_pods (cluster_id, phase);
-CREATE INDEX idx_cluster_pods_cluster_namespace ON cluster_pods (cluster_id, namespace);
-CREATE INDEX idx_cluster_pods_deployment ON cluster_pods (cluster_id, deployment_id) WHERE deployment_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_cluster_pods_org_cluster ON cluster_pods (org_id, cluster_id);
+CREATE INDEX IF NOT EXISTS idx_cluster_pods_cluster_phase ON cluster_pods (cluster_id, phase);
+CREATE INDEX IF NOT EXISTS idx_cluster_pods_cluster_namespace ON cluster_pods (cluster_id, namespace);
+CREATE INDEX IF NOT EXISTS idx_cluster_pods_deployment ON cluster_pods (cluster_id, deployment_id) WHERE deployment_id IS NOT NULL;
 
 ALTER TABLE cluster_pods ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS cluster_pods_tenant_isolation ON cluster_pods;
 CREATE POLICY cluster_pods_tenant_isolation ON cluster_pods
     USING (org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
     WITH CHECK (org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);

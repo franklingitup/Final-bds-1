@@ -3,12 +3,15 @@ package database
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
 	"io/fs"
 	"path"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Migration is one versioned schema change, loaded from a paired
@@ -100,61 +103,123 @@ func NewMigrator(db *DB, table string, migrations []Migration) (*Migrator, error
 	return &Migrator{db: db, table: table, migrations: sorted}, nil
 }
 
-// Up applies all pending migrations in ascending order and returns how many were
-// applied.
-func (m *Migrator) Up(ctx context.Context) (int, error) {
-	if err := m.ensureTable(ctx); err != nil {
-		return 0, err
-	}
-	applied, err := m.appliedVersions(ctx)
-	if err != nil {
-		return 0, err
-	}
+// advisoryLockKey derives a stable int64 key for pg_advisory_lock from the
+// migrations table name, so concurrent processes migrating the *same*
+// service's schema serialize on the same key while different services (with
+// different table names) never contend with each other.
+func advisoryLockKey(table string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("bdsplatform:migrate:" + table))
+	return int64(h.Sum64()) //nolint:gosec // intentional truncation into int64 lock key space
+}
 
-	count := 0
-	for _, mig := range m.migrations {
-		if applied[mig.Version] {
-			continue
-		}
-		if err := m.runOne(ctx, mig, true); err != nil {
-			return count, fmt.Errorf("database: apply migration %d (%s): %w", mig.Version, mig.Name, err)
-		}
-		count++
+// txBeginner is the subset of connection-like types the migrator needs: plain
+// querying plus the ability to start a transaction. Both *pgxpool.Pool and an
+// acquired *pgxpool.Conn satisfy it.
+type txBeginner interface {
+	Querier
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+// withLock acquires a single dedicated connection from the pool, takes a
+// session-level Postgres advisory lock scoped to this migrations table, runs
+// fn against that connection, then releases the lock and the connection.
+//
+// This is what makes Up/Down safe when multiple instances of the same service
+// start concurrently (the common case: a Helm deployment with replicaCount >
+// 1, or a local dev restart racing a leftover process). Without it, two
+// processes can both observe a migration as "not yet applied" and both try to
+// run its DDL at the same time; even fully idempotent SQL (CREATE TABLE IF
+// NOT EXISTS, etc.) is not safe under true concurrent execution without a
+// lock, since Postgres only guarantees atomicity of a single statement, not
+// of a read-then-maybe-write sequence across two sessions. pg_advisory_lock
+// is released automatically if the holding connection/session dies, so a
+// crashed migrator can never leave the lock stuck.
+func (m *Migrator) withLock(ctx context.Context, fn func(ctx context.Context, exec txBeginner) error) error {
+	conn, err := m.db.Pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("database: acquire connection for migration lock: %w", err)
 	}
-	return count, nil
+	defer conn.Release()
+
+	key := advisoryLockKey(m.table)
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", key); err != nil {
+		return fmt.Errorf("database: acquire migration lock: %w", err)
+	}
+	defer func() {
+		// Best-effort unlock; if the connection is dying anyway Postgres
+		// releases session-level advisory locks automatically.
+		_, _ = conn.Exec(ctx, "SELECT pg_advisory_unlock($1)", key)
+	}()
+
+	return fn(ctx, conn.Conn())
+}
+
+// Up applies all pending migrations in ascending order and returns how many were
+// applied. Safe to call concurrently from multiple processes/replicas against
+// the same database: only one holds the advisory lock at a time, and the
+// losers block until the winner commits, then see every migration already
+// marked applied and apply zero.
+func (m *Migrator) Up(ctx context.Context) (int, error) {
+	var count int
+	err := m.withLock(ctx, func(ctx context.Context, exec txBeginner) error {
+		if err := m.ensureTable(ctx, exec); err != nil {
+			return err
+		}
+		applied, err := m.appliedVersions(ctx, exec)
+		if err != nil {
+			return err
+		}
+
+		for _, mig := range m.migrations {
+			if applied[mig.Version] {
+				continue
+			}
+			if err := m.runOne(ctx, exec, mig, true); err != nil {
+				return fmt.Errorf("database: apply migration %d (%s): %w", mig.Version, mig.Name, err)
+			}
+			count++
+		}
+		return nil
+	})
+	return count, err
 }
 
 // Down rolls back the most recently applied migrations, at most steps of them.
+// Like Up, this is safe under concurrent invocation thanks to the same
+// advisory lock.
 func (m *Migrator) Down(ctx context.Context, steps int) error {
-	if err := m.ensureTable(ctx); err != nil {
-		return err
-	}
-	applied, err := m.appliedVersions(ctx)
-	if err != nil {
-		return err
-	}
+	return m.withLock(ctx, func(ctx context.Context, exec txBeginner) error {
+		if err := m.ensureTable(ctx, exec); err != nil {
+			return err
+		}
+		applied, err := m.appliedVersions(ctx, exec)
+		if err != nil {
+			return err
+		}
 
-	// Walk migrations newest-first, rolling back those that are applied.
-	rolledBack := 0
-	for i := len(m.migrations) - 1; i >= 0 && rolledBack < steps; i-- {
-		mig := m.migrations[i]
-		if !applied[mig.Version] {
-			continue
+		// Walk migrations newest-first, rolling back those that are applied.
+		rolledBack := 0
+		for i := len(m.migrations) - 1; i >= 0 && rolledBack < steps; i-- {
+			mig := m.migrations[i]
+			if !applied[mig.Version] {
+				continue
+			}
+			if mig.Down == "" {
+				return fmt.Errorf("database: migration %d (%s) has no .down.sql", mig.Version, mig.Name)
+			}
+			if err := m.runOne(ctx, exec, mig, false); err != nil {
+				return fmt.Errorf("database: roll back migration %d (%s): %w", mig.Version, mig.Name, err)
+			}
+			rolledBack++
 		}
-		if mig.Down == "" {
-			return fmt.Errorf("database: migration %d (%s) has no .down.sql", mig.Version, mig.Name)
-		}
-		if err := m.runOne(ctx, mig, false); err != nil {
-			return fmt.Errorf("database: roll back migration %d (%s): %w", mig.Version, mig.Name, err)
-		}
-		rolledBack++
-	}
-	return nil
+		return nil
+	})
 }
 
 // Version returns the highest applied migration version, or 0 if none.
 func (m *Migrator) Version(ctx context.Context) (int64, error) {
-	if err := m.ensureTable(ctx); err != nil {
+	if err := m.ensureTable(ctx, m.db.Pool); err != nil {
 		return 0, err
 	}
 	var version int64
@@ -165,21 +230,21 @@ func (m *Migrator) Version(ctx context.Context) (int64, error) {
 	return version, nil
 }
 
-func (m *Migrator) ensureTable(ctx context.Context) error {
+func (m *Migrator) ensureTable(ctx context.Context, exec Querier) error {
 	sql := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
 		version    BIGINT PRIMARY KEY,
 		name       TEXT NOT NULL,
 		applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
 	)`, m.table)
-	if _, err := m.db.Pool.Exec(ctx, sql); err != nil {
+	if _, err := exec.Exec(ctx, sql); err != nil {
 		return fmt.Errorf("database: ensure migrations table: %w", err)
 	}
 	return nil
 }
 
-func (m *Migrator) appliedVersions(ctx context.Context) (map[int64]bool, error) {
+func (m *Migrator) appliedVersions(ctx context.Context, exec Querier) (map[int64]bool, error) {
 	sql := fmt.Sprintf("SELECT version FROM %s", m.table)
-	rows, err := m.db.Pool.Query(ctx, sql)
+	rows, err := exec.Query(ctx, sql)
 	if err != nil {
 		return nil, MapError(err)
 	}
@@ -198,8 +263,8 @@ func (m *Migrator) appliedVersions(ctx context.Context) (map[int64]bool, error) 
 
 // runOne executes a single migration's SQL and updates the tracking table inside
 // one transaction (PostgreSQL DDL is transactional).
-func (m *Migrator) runOne(ctx context.Context, mig Migration, up bool) error {
-	tx, err := m.db.Pool.Begin(ctx)
+func (m *Migrator) runOne(ctx context.Context, exec txBeginner, mig Migration, up bool) error {
+	tx, err := exec.Begin(ctx)
 	if err != nil {
 		return err
 	}

@@ -1,1 +1,1 @@
-ALTER TABLE cluster_pods ADD COLUMN containers JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE cluster_pods ADD COLUMN IF NOT EXISTS containers JSONB NOT NULL DEFAULT '[]'::jsonb;

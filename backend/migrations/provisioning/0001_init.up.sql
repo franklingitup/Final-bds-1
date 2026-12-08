@@ -32,11 +32,12 @@ CREATE TABLE IF NOT EXISTS cloud_credentials (
 CREATE INDEX IF NOT EXISTS cloud_credentials_org_idx
     ON cloud_credentials (org_id, provider);
 
-CREATE TRIGGER cloud_credentials_set_updated_at
+CREATE OR REPLACE TRIGGER cloud_credentials_set_updated_at
     BEFORE UPDATE ON cloud_credentials
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE cloud_credentials ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON cloud_credentials;
 CREATE POLICY tenant_isolation ON cloud_credentials
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -73,18 +74,19 @@ CREATE TABLE IF NOT EXISTS cluster_templates (
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
     
-CREATE UNIQUE INDEX cluster_templates_org_name_idx
+CREATE UNIQUE INDEX IF NOT EXISTS cluster_templates_org_name_idx
     ON cluster_templates (COALESCE(org_id, '00000000-0000-0000-0000-000000000000'::uuid), name);
 
 
 CREATE INDEX IF NOT EXISTS cluster_templates_provider_idx
     ON cluster_templates (provider, is_default);
 
-CREATE TRIGGER cluster_templates_set_updated_at
+CREATE OR REPLACE TRIGGER cluster_templates_set_updated_at
     BEFORE UPDATE ON cluster_templates
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE cluster_templates ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON cluster_templates;
 CREATE POLICY tenant_isolation ON cluster_templates
     USING (org_id IS NULL OR org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -142,11 +144,12 @@ CREATE INDEX IF NOT EXISTS provisioning_requests_org_idx
 CREATE INDEX IF NOT EXISTS provisioning_requests_status_idx
     ON provisioning_requests (status) WHERE status IN ('pending', 'generating', 'provisioning');
 
-CREATE TRIGGER provisioning_requests_set_updated_at
+CREATE OR REPLACE TRIGGER provisioning_requests_set_updated_at
     BEFORE UPDATE ON provisioning_requests
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE provisioning_requests ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON provisioning_requests;
 CREATE POLICY tenant_isolation ON provisioning_requests
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -199,11 +202,12 @@ CREATE INDEX IF NOT EXISTS install_sessions_token_idx
 CREATE INDEX IF NOT EXISTS install_sessions_request_idx
     ON install_sessions (request_id);
 
-CREATE TRIGGER install_sessions_set_updated_at
+CREATE OR REPLACE TRIGGER install_sessions_set_updated_at
     BEFORE UPDATE ON install_sessions
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE install_sessions ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON install_sessions;
 CREATE POLICY tenant_isolation ON install_sessions
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -240,7 +244,7 @@ CREATE TABLE IF NOT EXISTS install_session_steps (
 CREATE INDEX IF NOT EXISTS install_session_steps_session_idx
     ON install_session_steps (session_id, step_number);
 
-CREATE TRIGGER install_session_steps_set_updated_at
+CREATE OR REPLACE TRIGGER install_session_steps_set_updated_at
     BEFORE UPDATE ON install_session_steps
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
@@ -278,6 +282,7 @@ CREATE INDEX IF NOT EXISTS provisioning_events_org_idx
     ON provisioning_events (org_id, created_at DESC);
 
 ALTER TABLE provisioning_events ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON provisioning_events;
 CREATE POLICY tenant_isolation ON provisioning_events
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -320,5 +325,6 @@ CREATE INDEX IF NOT EXISTS bootstrap_tokens_org_idx
     ON bootstrap_tokens (org_id, status);
 
 ALTER TABLE bootstrap_tokens ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON bootstrap_tokens;
 CREATE POLICY tenant_isolation ON bootstrap_tokens
     USING (org_id = current_setting('app.current_org_id', true)::uuid);

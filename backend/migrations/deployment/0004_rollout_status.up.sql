@@ -50,11 +50,12 @@ CREATE INDEX IF NOT EXISTS rollout_status_org_idx
 CREATE INDEX IF NOT EXISTS rollout_status_deployment_idx
     ON rollout_status (deployment_id, updated_at DESC);
 
-CREATE TRIGGER rollout_status_set_updated_at
+CREATE OR REPLACE TRIGGER rollout_status_set_updated_at
     BEFORE UPDATE ON rollout_status
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE rollout_status ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rollout_status FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON rollout_status;
 CREATE POLICY tenant_isolation ON rollout_status
     USING (org_id = current_setting('app.current_org_id', true)::uuid);

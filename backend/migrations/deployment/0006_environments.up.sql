@@ -33,11 +33,12 @@ CREATE INDEX IF NOT EXISTS environments_org_idx
 CREATE INDEX IF NOT EXISTS environments_app_order_idx
     ON environments (application_id, order_index ASC, created_at ASC);
 
-CREATE TRIGGER environments_set_updated_at
+CREATE OR REPLACE TRIGGER environments_set_updated_at
     BEFORE UPDATE ON environments
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE environments ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON environments;
 CREATE POLICY tenant_isolation ON environments
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
 
@@ -92,10 +93,11 @@ CREATE INDEX IF NOT EXISTS promotion_requests_pending_idx
     ON promotion_requests (org_id, status)
     WHERE status = 'pending';
 
-CREATE TRIGGER promotion_requests_set_updated_at
+CREATE OR REPLACE TRIGGER promotion_requests_set_updated_at
     BEFORE UPDATE ON promotion_requests
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 ALTER TABLE promotion_requests ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON promotion_requests;
 CREATE POLICY tenant_isolation ON promotion_requests
     USING (org_id = current_setting('app.current_org_id', true)::uuid);
