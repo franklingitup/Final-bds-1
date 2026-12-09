@@ -113,8 +113,34 @@ export function PodInventoryTable({
     (namespace === "all" || pod.namespace === namespace) &&
     (phase === "all" || pod.phase === phase)
   );
+  // The agent refreshes pod-inventory snapshots on its own interval
+  // (>=30s), independent of this component's own data fetch, so the most
+  // recent per-pod observedAt is a better "how fresh is this view" signal
+  // than "when did the browser last fetch" would be.
+  const lastUpdatedAt = pods.reduce<string | undefined>((latest, pod) => {
+    if (!pod.observedAt) return latest;
+    if (!latest || new Date(pod.observedAt) > new Date(latest)) return pod.observedAt;
+    return latest;
+  }, undefined);
   return (
     <div className="space-y-4">
+      {pods.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          Last updated{" "}
+          {lastUpdatedAt ? (
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="font-medium cursor-default">{formatRelativeTime(lastUpdatedAt)}</span>
+                </TooltipTrigger>
+                <TooltipContent>{new Date(lastUpdatedAt).toLocaleString()}</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          ) : (
+            "—"
+          )}
+        </p>
+      )}
       {(onNamespaceChange || onPhaseChange) && (
         <div className="flex flex-wrap items-center gap-3">
           {onNamespaceChange && (

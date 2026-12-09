@@ -21,6 +21,71 @@ import (
 	"github.com/bdsplatform/platform/backend/libs/middleware"
 )
 
+// TestInstallManifestGenerator_NeverSetsDebugEnvVar guards against a
+// regression where a DEBUG=true env var sneaks into the generated agent
+// Deployment (it previously reached a live cluster only via an untracked,
+// manually-run `kubectl set env`, never via this generator or the Helm
+// chart — this test ensures the generator itself can never be the source).
+func TestInstallManifestGenerator_NeverSetsDebugEnvVar(t *testing.T) {
+	g := NewInstallManifestGenerator("", "", "http://control-plane.internal:8080")
+	manifest, err := g.Generate("test-token", "")
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+
+	var docs []map[string]any
+	dec := yaml.NewDecoder(strings.NewReader(manifest))
+	for {
+		var doc map[string]any
+		if err := dec.Decode(&doc); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			t.Fatalf("decode manifest YAML: %v", err)
+		}
+		docs = append(docs, doc)
+	}
+
+	foundDeployment := false
+	for _, doc := range docs {
+		if doc["kind"] != "Deployment" {
+			continue
+		}
+		foundDeployment = true
+		envNames := deploymentEnvNames(t, doc)
+		for _, name := range envNames {
+			if name == "DEBUG" {
+				t.Fatalf("install manifest Deployment sets a DEBUG env var; it must never set one implicitly, env: %v", envNames)
+			}
+		}
+	}
+	if !foundDeployment {
+		t.Fatal("generated manifest contained no Deployment document")
+	}
+}
+
+// deploymentEnvNames walks a decoded Deployment YAML document and returns
+// every env var name declared on every container in the pod template.
+func deploymentEnvNames(t *testing.T, doc map[string]any) []string {
+	t.Helper()
+	spec, _ := doc["spec"].(map[string]any)
+	tmpl, _ := spec["template"].(map[string]any)
+	podSpec, _ := tmpl["spec"].(map[string]any)
+	containers, _ := podSpec["containers"].([]any)
+	var names []string
+	for _, c := range containers {
+		container, _ := c.(map[string]any)
+		env, _ := container["env"].([]any)
+		for _, e := range env {
+			entry, _ := e.(map[string]any)
+			if name, ok := entry["name"].(string); ok {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
+}
+
 func TestInstallManifestEndpoint(t *testing.T) {
 	env := newTestEnv()
 	const token = "valid-registration-token"
