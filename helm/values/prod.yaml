@@ -2,6 +2,10 @@
 # All security-critical variables MUST be sourced from the pre-created
 # Kubernetes Secret "bdsplatform-runtime-secrets". Never commit plaintext
 # values here.
+#
+# Image registry: inherited from helm/control-plane/values.yaml, i.e. every
+# service resolves to ghcr.io/franklingitup/bds-platform/<service>. This file
+# does not (and should not) override `image.repository`.
 
 global:
   environment: production

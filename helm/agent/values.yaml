@@ -1,8 +1,18 @@
 # Cluster agent values. Installed via the generated install command.
 image:
-  repository: platform-agent
-  tag: "0.1.0"
+  repository: ghcr.io/franklingitup/bds-platform/agent
+  tag: ""        # defaults to .Chart.AppVersion
   pullPolicy: IfNotPresent
+
+# Referenced by name only; create the actual Secret (kubernetes.io/dockerconfigjson)
+# in the customer's cluster out-of-band -- this chart only wires the reference.
+# Only needed if ghcr.io/franklingitup/bds-platform/agent is kept PRIVATE; if the
+# package is made public (recommended, since this image runs on customer
+# infrastructure you don't control), leave this empty and no secret is needed.
+# See helm/README.md for the one-time GHCR setup and the exact `kubectl create
+# secret docker-registry` command customers run.
+imagePullSecrets: []
+  # - name: ghcr-pull-secret
 
 # Control-plane connection (outbound only).
 controlPlane:

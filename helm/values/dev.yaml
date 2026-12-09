@@ -1,5 +1,11 @@
 # Environment overrides for dev. Apply with:
 #   helm upgrade --install control-plane helm/control-plane -f helm/values/dev.yaml
+#
+# Image registry: inherited from helm/control-plane/values.yaml, i.e. every
+# service resolves to ghcr.io/franklingitup/bds-platform/<service>. This file
+# does not (and should not) override `image.repository` -- only `image.tag`
+# would ever need overriding per environment, and defaults to .Chart.AppVersion
+# (set by `helm package --app-version <tag>` in .github/workflows/release.yml).
 global:
   environment: development
   env:

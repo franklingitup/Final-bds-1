@@ -3,9 +3,15 @@ nameOverride: ""
 replicaCount: 2
 
 image:
-  repository: ghcr.io/bdsplatform/platform/service
+  repository: ghcr.io/franklingitup/bds-platform/service
   tag: ""        # defaults to .Chart.AppVersion
   pullPolicy: IfNotPresent
+
+# Referenced by name only; create the actual Secret (kubernetes.io/dockerconfigjson)
+# out-of-band. Needed only if the image registry package is private -- see
+# helm/README.md for the one-time GHCR visibility/pull-secret setup.
+imagePullSecrets: []
+  # - name: ghcr-pull-secret
 
 service:
   type: ClusterIP

@@ -1,5 +1,10 @@
 # Environment overrides for staging.
 # Mirrors prod with reduced replica counts and staging-specific overrides.
+#
+# Image registry: inherited from helm/control-plane/values.yaml, i.e. every
+# service resolves to ghcr.io/franklingitup/bds-platform/<service>. This file
+# does not (and should not) override `image.repository`.
+#
 # Apply with:
 #   helm upgrade --install control-plane helm/control-plane \
 #     -f helm/values/staging.yaml --namespace bdsplatform-staging

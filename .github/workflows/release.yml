@@ -1,27 +1,95 @@
 name: Release
 
+# Triggered by pushing a git tag like "v1.2.3". Builds and pushes every
+# backend service image and the cluster agent image to
+# ghcr.io/franklingitup/bds-platform, packages the Helm charts with
+# version/appVersion set from the tag, and records every image's digest in
+# the GitHub Release notes.
 on:
   push:
     tags: ["v*"]
 
+# Least-privilege default for the whole workflow: everything that only
+# builds/pushes OCI images needs is "packages: write" (+ "contents: read" to
+# check out the repo). The one job that creates/updates the GitHub Release
+# (release-notes) escalates to "contents: write" on itself only -- see that
+# job's own `permissions:` block -- since the GITHUB_TOKEN permission for
+# the Releases API lives under "contents", not "packages".
 permissions:
   contents: read
   packages: write
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_PREFIX: ${{ github.repository }}
+  IMAGE_NAMESPACE: franklingitup/bds-platform
+  # Full git tag, e.g. "v1.2.3". Used verbatim as the image tag.
+  RELEASE_TAG: ${{ github.ref_name }}
 
 jobs:
+  # ---------------------------------------------------------------------
+  # Preflight: refuse to reuse an existing tag. Runs before anything is
+  # built, so a re-pushed/re-tagged ref can never silently overwrite a
+  # previously released image. One image already existing fails the whole
+  # release -- it does not skip just that one image, since a partially
+  # re-released version would be worse than a hard failure.
+  # ---------------------------------------------------------------------
+  check-tag:
+    name: Verify tag is not already published
+    runs-on: ubuntu-latest
+    outputs:
+      semver: ${{ steps.version.outputs.semver }}
+    steps:
+      - name: Derive chart semver (strip leading "v")
+        id: version
+        run: |
+          tag="${RELEASE_TAG}"
+          semver="${tag#v}"
+          if ! [[ "$semver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'${tag}' is not a valid 'vX.Y.Z' release tag (got semver='${semver}')"
+            exit 1
+          fi
+          echo "semver=${semver}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Fail if any image already has this tag
+        run: |
+          set -e
+          images="gateway auth tenant project cluster provisioning deployment build secrets domain observability notification audit agent"
+          found=0
+          for name in $images; do
+            ref="${REGISTRY}/${IMAGE_NAMESPACE}/${name}:${RELEASE_TAG}"
+            if docker buildx imagetools inspect "$ref" >/dev/null 2>&1; then
+              echo "::error::${ref} already exists -- refusing to reuse a release tag"
+              found=1
+            else
+              echo "ok: ${ref} does not exist yet"
+            fi
+          done
+          if [ "$found" -ne 0 ]; then
+            exit 1
+          fi
+
+  # ---------------------------------------------------------------------
+  # Build & push every backend service image.
+  # ---------------------------------------------------------------------
   images:
     name: Build & push service images
+    needs: check-tag
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         service:
           - gateway
           - auth
           - tenant
+          - project
           - cluster
           - provisioning
           - deployment
@@ -39,10 +107,155 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
+
+      - name: Build & push ${{ matrix.service }}
+        id: push
+        uses: docker/build-push-action@v6
         with:
           context: backend
           file: backend/Dockerfile
-          build-args: SERVICE=${{ matrix.service }}
+          build-args: |
+            SERVICE=${{ matrix.service }}
+            VERSION=${{ env.RELEASE_TAG }}
+            COMMIT=${{ github.sha }}
           push: true
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.service }}:${{ github.ref_name }}
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.service }}:${{ env.RELEASE_TAG }}
+
+      - name: Record digest
+        run: |
+          mkdir -p /tmp/digests
+          echo "${{ matrix.service }}=${{ steps.push.outputs.digest }}" > "/tmp/digests/${{ matrix.service }}.env"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.service }}
+          path: /tmp/digests/${{ matrix.service }}.env
+          retention-days: 1
+
+  # ---------------------------------------------------------------------
+  # Build & push the cluster agent image (installed into customer clusters
+  # via helm/agent, not part of the backend service matrix above).
+  # ---------------------------------------------------------------------
+  agent-image:
+    name: Build & push agent image
+    needs: check-tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & push agent
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: agents/platform-agent
+          file: agents/platform-agent/Dockerfile
+          build-args: |
+            VERSION=${{ env.RELEASE_TAG }}
+            COMMIT=${{ github.sha }}
+          push: true
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/agent:${{ env.RELEASE_TAG }}
+
+      - name: Record digest
+        run: |
+          mkdir -p /tmp/digests
+          echo "agent=${{ steps.push.outputs.digest }}" > /tmp/digests/agent.env
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-agent
+          path: /tmp/digests/agent.env
+          retention-days: 1
+
+  # ---------------------------------------------------------------------
+  # Package the Helm charts with version/appVersion set from the tag.
+  # Packaging only (no chart registry push requested) -- the .tgz files are
+  # attached to the GitHub Release by release-notes below.
+  # ---------------------------------------------------------------------
+  chart:
+    name: Package Helm charts
+    needs: check-tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+
+      - name: helm dependency build (control-plane)
+        run: helm dependency build helm/control-plane
+
+      - name: Package control-plane chart
+        run: |
+          mkdir -p dist
+          helm package helm/control-plane \
+            --version "${{ needs.check-tag.outputs.semver }}" \
+            --app-version "${{ needs.check-tag.outputs.semver }}" \
+            -d dist
+
+      - name: Package agent chart
+        run: |
+          helm package helm/agent \
+            --version "${{ needs.check-tag.outputs.semver }}" \
+            --app-version "${{ needs.check-tag.outputs.semver }}" \
+            -d dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helm-charts
+          path: dist/*.tgz
+          retention-days: 1
+
+  # ---------------------------------------------------------------------
+  # Create/update the GitHub Release: attach the packaged charts and record
+  # every image's digest (not just its tag) in the release notes, so the
+  # exact content that was pushed is traceable even if the tag is later
+  # force-moved upstream.
+  # ---------------------------------------------------------------------
+  release-notes:
+    name: Publish release notes
+    needs: [images, agent-image, chart]
+    runs-on: ubuntu-latest
+    # Escalated from the workflow-level "contents: read" default: creating
+    # and editing a GitHub Release is the one operation in this workflow
+    # that needs "contents: write" on GITHUB_TOKEN. No other job needs it.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/artifacts
+
+      - name: Assemble release notes
+        run: |
+          {
+            echo "## BDS Platform ${RELEASE_TAG}"
+            echo
+            echo "### Image digests"
+            echo
+            echo '```'
+            for f in /tmp/artifacts/digest-*/*.env; do
+              name="$(cut -d= -f1 "$f")"
+              digest="$(cut -d= -f2- "$f")"
+              echo "${REGISTRY}/${IMAGE_NAMESPACE}/${name}:${RELEASE_TAG}@${digest}"
+            done
+            echo '```'
+            echo
+            echo "### Helm charts"
+            echo
+            for f in /tmp/artifacts/helm-charts/*.tgz; do
+              echo "- \`$(basename "$f")\`"
+            done
+          } > /tmp/release-notes.md
+          cat /tmp/release-notes.md
+
+      - name: Create/update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: ${{ env.RELEASE_TAG }}
+          body_path: /tmp/release-notes.md
+          files: /tmp/artifacts/helm-charts/*.tgz
