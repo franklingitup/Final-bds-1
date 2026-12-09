@@ -42,6 +42,32 @@ func TestMapError_Passthrough(t *testing.T) {
 	}
 }
 
+// TestErrNotFound_CoercesTo404 guards the regression found via smoke
+// testing where DELETE on an already-deleted / nonexistent credential
+// returned 500 instead of 404: repository Delete methods across many
+// services return the shared database.ErrNotFound sentinel directly (not
+// through MapError), so that sentinel itself must already be a typed
+// apperrors.Error with Code NOT_FOUND, not a plain errors.New value.
+func TestErrNotFound_CoercesTo404(t *testing.T) {
+	got := apperrors.From(ErrNotFound)
+	if got.Code != apperrors.CodeNotFound {
+		t.Fatalf("database.ErrNotFound must coerce to apperrors.CodeNotFound, got %v", got.Code)
+	}
+	if got.HTTPStatus() != 404 {
+		t.Fatalf("database.ErrNotFound must map to HTTP 404, got %d", got.HTTPStatus())
+	}
+	// A repository function that returns the sentinel directly (the common
+	// pattern used by Delete methods) must still be detected by IsNotFound
+	// and must still satisfy errors.Is against the shared sentinel value.
+	fn := func() error { return ErrNotFound }
+	if !IsNotFound(fn()) {
+		t.Fatal("a function returning the shared ErrNotFound sentinel directly must be detected by IsNotFound")
+	}
+	if !stderrors.Is(fn(), ErrNotFound) {
+		t.Fatal("errors.Is against the shared ErrNotFound sentinel must still succeed")
+	}
+}
+
 func TestIsNotFound(t *testing.T) {
 	if !IsNotFound(pgx.ErrNoRows) {
 		t.Error("pgx.ErrNoRows should be NotFound")
