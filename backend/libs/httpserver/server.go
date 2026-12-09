@@ -13,8 +13,17 @@ import (
 	"github.com/bdsplatform/platform/backend/libs/telemetry"
 )
 
-// Version is overridden at build time via -ldflags.
-var Version = "dev"
+// Version and Commit are overridden at build time via -ldflags, e.g.:
+//
+//	-X github.com/bdsplatform/platform/backend/libs/httpserver.Version=v1.2.3 \
+//	-X github.com/bdsplatform/platform/backend/libs/httpserver.Commit=abc1234
+//
+// backend/Dockerfile sets these from the VERSION/COMMIT build args, which
+// .github/workflows/release.yml populates from the release git tag and SHA.
+var (
+	Version = "dev"
+	Commit  = "unknown"
+)
 
 // New builds a Fiber app preconfigured with the standard middleware chain and
 // operational endpoints. Services register business routes on the returned app.
@@ -38,14 +47,19 @@ func New(cfg config.Config, log *slog.Logger) *fiber.App {
 
 func registerOps(app *fiber.App, serviceName string) {
 	app.Get("/healthz", func(c *fiber.Ctx) error {
-		return c.JSON(fiber.Map{"status": "ok", "service": serviceName})
+		return c.JSON(fiber.Map{
+			"status":  "ok",
+			"service": serviceName,
+			"version": Version,
+			"commit":  Commit,
+		})
 	})
 	app.Get("/readyz", func(c *fiber.Ctx) error {
 		// Services may override with dependency checks (db/redis/broker).
 		return c.JSON(fiber.Map{"status": "ready"})
 	})
 	app.Get("/version", func(c *fiber.Ctx) error {
-		return c.JSON(fiber.Map{"service": serviceName, "version": Version})
+		return c.JSON(fiber.Map{"service": serviceName, "version": Version, "commit": Commit})
 	})
 	app.Get("/metrics", adaptor.HTTPHandler(telemetry.MetricsHandler()))
 }

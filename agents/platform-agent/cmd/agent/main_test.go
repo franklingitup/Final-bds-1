@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -23,6 +24,40 @@ func TestHealthHandler_LivenessAlwaysOK(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("/healthz = %d, want 200", resp.StatusCode)
+	}
+}
+
+// TestHealthHandler_ReportsVersionAndCommit proves /healthz reports the
+// build-time Version/Commit (set via -ldflags -X main.Version/main.Commit in
+// the Dockerfile) as JSON, so a customer-installed agent's running build is
+// visible without kubectl access to the image tag.
+func TestHealthHandler_ReportsVersionAndCommit(t *testing.T) {
+	origVersion, origCommit := Version, Commit
+	Version, Commit = "v1.2.3", "abc1234"
+	defer func() { Version, Commit = origVersion, origCommit }()
+
+	h := healthHandler(func() bool { return true })
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz: %v", err)
+	}
+	defer resp.Body.Close()
+
+	var body map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode /healthz body: %v", err)
+	}
+	if body["status"] != "ok" {
+		t.Errorf("status = %q, want %q", body["status"], "ok")
+	}
+	if body["version"] != "v1.2.3" {
+		t.Errorf("version = %q, want %q", body["version"], "v1.2.3")
+	}
+	if body["commit"] != "abc1234" {
+		t.Errorf("commit = %q, want %q", body["commit"], "abc1234")
 	}
 }
 

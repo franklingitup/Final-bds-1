@@ -25,6 +25,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -49,6 +50,19 @@ import (
 	"github.com/bdsplatform/platform/agents/platform-agent/internal/podinventory"
 	"github.com/bdsplatform/platform/agents/platform-agent/internal/reconciler"
 	"github.com/bdsplatform/platform/agents/platform-agent/internal/secrets"
+)
+
+// Version and Commit are overridden at build time via -ldflags, e.g.:
+//
+//	-X main.Version=v1.2.3 -X main.Commit=abc1234
+//
+// agents/platform-agent/Dockerfile sets these from the VERSION/COMMIT build
+// args, which .github/workflows/release.yml populates from the release git
+// tag and SHA. Reported on /healthz so a customer-installed agent's running
+// version is visible without needing kubectl access to the image tag.
+var (
+	Version = "dev"
+	Commit  = "unknown"
 )
 
 func main() {
@@ -413,8 +427,13 @@ func startHealthServer(ctx context.Context, addr string, ready func() bool, log 
 func healthHandler(ready func() bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"status":  "ok",
+			"version": Version,
+			"commit":  Commit,
+		})
 	})
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
 		if ready != nil && ready() {

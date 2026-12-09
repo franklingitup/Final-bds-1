@@ -5,6 +5,12 @@ RUN apk add --no-cache git ca-certificates
 
 WORKDIR /build
 
+# VERSION/COMMIT default to "dev"/"unknown" (main's own zero values) when
+# omitted, so local `docker build` without these args still works -- only
+# .github/workflows/release.yml needs to pass real values.
+ARG VERSION=dev
+ARG COMMIT=unknown
+
 # Copy go mod files first for better caching.
 COPY go.mod go.sum* ./
 RUN go mod download
@@ -14,7 +20,7 @@ COPY . .
 
 # Build the binary.
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
-    -ldflags="-w -s" \
+    -ldflags="-w -s -X main.Version=${VERSION} -X main.Commit=${COMMIT}" \
     -o /platform-agent \
     ./cmd/agent
 

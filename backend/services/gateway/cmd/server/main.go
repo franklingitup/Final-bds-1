@@ -15,6 +15,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/bdsplatform/platform/backend/libs/config"
+	"github.com/bdsplatform/platform/backend/libs/httpserver"
 	"github.com/bdsplatform/platform/backend/libs/logger"
 	libmw "github.com/bdsplatform/platform/backend/libs/middleware"
 	"github.com/bdsplatform/platform/backend/libs/ratelimit"
@@ -175,8 +176,19 @@ func redisRequired(cfg config.Config) bool {
 }
 
 func registerOps(app *fiber.App, serviceName string, r *router.Router) {
+	// Gateway builds its own fiber.App (rather than httpserver.New) because
+	// its /readyz checks downstream service health and it adds CORS/auth
+	// middleware the other services don't need. It reuses
+	// httpserver.Version/Commit (not its own var) so the exact same
+	// -ldflags -X target in backend/Dockerfile works unmodified for every
+	// service, gateway included.
 	app.Get("/healthz", func(c *fiber.Ctx) error {
-		return c.JSON(fiber.Map{"status": "ok", "service": serviceName})
+		return c.JSON(fiber.Map{
+			"status":  "ok",
+			"service": serviceName,
+			"version": httpserver.Version,
+			"commit":  httpserver.Commit,
+		})
 	})
 
 	app.Get("/readyz", func(c *fiber.Ctx) error {
@@ -201,7 +213,7 @@ func registerOps(app *fiber.App, serviceName string, r *router.Router) {
 	})
 
 	app.Get("/version", func(c *fiber.Ctx) error {
-		return c.JSON(fiber.Map{"service": serviceName, "version": "dev"})
+		return c.JSON(fiber.Map{"service": serviceName, "version": httpserver.Version, "commit": httpserver.Commit})
 	})
 
 	app.Get("/metrics", adaptor.HTTPHandler(telemetry.MetricsHandler()))
