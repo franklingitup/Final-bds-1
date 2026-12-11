@@ -80,15 +80,17 @@ type Collector struct {
 	mu                   sync.RWMutex
 	metricsServerChecked bool
 	metricsServerOK      bool
+	netCounters          map[string]netCounter
 }
 
 // New creates a new Collector.
 func New(client ObservabilityClient, clientset kubernetes.Interface, cfg Config, log *slog.Logger) *Collector {
 	return &Collector{
-		client:    client,
-		clientset: clientset,
-		cfg:       cfg,
-		log:       log,
+		client:      client,
+		clientset:   clientset,
+		cfg:         cfg,
+		log:         log,
+		netCounters: make(map[string]netCounter),
 	}
 }
 
@@ -150,6 +152,11 @@ func (c *Collector) collect(ctx context.Context) {
 		}
 		allMetrics = append(allMetrics, nsMetrics...)
 	}
+
+	// Cluster-wide series (nodes, pods, CPU/memory, volume, network) are
+	// independent of managed-namespace filtering: they describe the whole
+	// cluster, not just platform-managed workloads.
+	allMetrics = append(allMetrics, c.collectClusterMetrics(ctx)...)
 
 	if len(allMetrics) == 0 {
 		c.log.Debug("no metrics collected")

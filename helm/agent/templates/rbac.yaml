@@ -57,10 +57,12 @@ rules:
       - patch
       - delete
 
-  # Pod resource usage from metrics-server
+  # Pod and node resource usage from metrics-server. Node metrics power the
+  # cluster Metrics tab's CPU/memory "used" series.
   - apiGroups: ["metrics.k8s.io"]
     resources:
       - pods
+      - nodes
     verbs:
       - get
       - list
@@ -73,6 +75,15 @@ rules:
       - get
       - list
       - watch
+
+  # nodes/proxy is required to reach the kubelet Summary API
+  # (/api/v1/nodes/<node>/proxy/stats/summary), which provides the volume
+  # and network series metrics-server does not expose.
+  - apiGroups: [""]
+    resources:
+      - nodes/proxy
+    verbs:
+      - get
 
   # Networking
   - apiGroups: ["networking.k8s.io"]
