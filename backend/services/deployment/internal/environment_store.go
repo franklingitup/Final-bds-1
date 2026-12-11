@@ -2,13 +2,28 @@ package deployment
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/bdsplatform/platform/backend/libs/database"
 	apperrors "github.com/bdsplatform/platform/backend/libs/errors"
 )
+
+// mapEnvironmentConstraintError distinguishes the two unique constraints on
+// environments -- (application_id, name) vs (cluster_id, namespace) -- so
+// callers get the right 409 message instead of a generic "already exists".
+func mapEnvironmentConstraintError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		if pgErr.ConstraintName == "environments_cluster_namespace_uniq" {
+			return errNamespaceClaimed
+		}
+	}
+	return database.MapError(err)
+}
 
 // ----------------------------------------------------------------------------
 // EnvironmentStore
@@ -40,7 +55,10 @@ RETURNING created_at, updated_at`
 
 	row := r.db.Conn(ctx).QueryRow(ctx, sql,
 		e.ID, e.OrgID, e.ApplicationID, e.Name, e.Namespace, e.ClusterID, e.OrderIndex, e.CreatedBy)
-	return database.MapError(row.Scan(&e.CreatedAt, &e.UpdatedAt))
+	if err := row.Scan(&e.CreatedAt, &e.UpdatedAt); err != nil {
+		return mapEnvironmentConstraintError(err)
+	}
+	return nil
 }
 
 func (r *environmentRepo) GetByID(ctx context.Context, id string) (*Environment, error) {
@@ -69,7 +87,7 @@ WHERE id = $4`
 
 	tag, err := r.db.Conn(ctx).Exec(ctx, sql+" AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid", e.Name, e.Namespace, e.OrderIndex, e.ID)
 	if err != nil {
-		return database.MapError(err)
+		return mapEnvironmentConstraintError(err)
 	}
 	if tag.RowsAffected() == 0 {
 		return apperrors.NotFound("environment not found")

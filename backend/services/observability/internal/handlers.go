@@ -2,6 +2,7 @@ package observability
 
 import (
 	"log/slog"
+	"strings"
 
 	"github.com/gofiber/fiber/v2"
 
@@ -142,6 +143,43 @@ func (h *Handler) GetResourceMetrics(c *fiber.Ctx) error {
 	}
 
 	result, err := h.svc.GetResourceMetrics(c.UserContext(), orgID, id.UserID, resourceType, resourceID)
+	if err != nil {
+		return err
+	}
+
+	return c.JSON(result)
+}
+
+// GetClusterMetricsSeries returns downsampled cluster-wide metric series
+// (nodes, pods, CPU, memory, volume, network) for the cluster Metrics tab.
+func (h *Handler) GetClusterMetricsSeries(c *fiber.Ctx) error {
+	id, err := extractIdentity(c)
+	if err != nil {
+		return err
+	}
+
+	orgID := extractOrgID(c)
+	if orgID == "" {
+		return apperrors.Validation("organization ID is required")
+	}
+
+	clusterID := c.Params("clusterId")
+	if clusterID == "" {
+		return apperrors.Validation("cluster ID is required")
+	}
+
+	var series []string
+	if raw := c.Query("series"); raw != "" {
+		series = strings.Split(raw, ",")
+	}
+
+	req := ClusterSeriesRequest{
+		Series: series,
+		Range:  c.Query("range", "1h"),
+		Step:   c.Query("step"),
+	}
+
+	result, err := h.svc.QueryClusterSeries(c.UserContext(), orgID, id.UserID, clusterID, req)
 	if err != nil {
 		return err
 	}

@@ -20,7 +20,9 @@ type ProjectStore interface {
 	Create(ctx context.Context, p *Project) error
 	GetByID(ctx context.Context, id string) (*Project, error)
 	GetBySlug(ctx context.Context, slug string) (*Project, error)
-	List(ctx context.Context, req database.PageRequest) (database.Page[Project], error)
+	// List returns projects visible to callerID: projects with visibility
+	// "org", plus any private project callerID owns or is a member of.
+	List(ctx context.Context, callerID string, req database.PageRequest) (database.Page[Project], error)
 	Update(ctx context.Context, p *Project) error
 	Delete(ctx context.Context, id string) error
 }
@@ -51,12 +53,15 @@ func (r *projectRepo) Create(ctx context.Context, p *Project) error {
 	if p.Status == "" {
 		p.Status = ProjectStatusActive
 	}
+	if p.Visibility == "" {
+		p.Visibility = string(VisibilityPrivate)
+	}
 	const sql = `
-INSERT INTO projects (id, org_id, name, slug, description, status, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO projects (id, org_id, name, slug, description, status, created_by, owner_id, visibility)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING created_at, updated_at, version`
 	row := r.db.Conn(ctx).QueryRow(ctx, sql,
-		p.ID, p.OrgID, p.Name, p.Slug, p.Description, p.Status, p.CreatedBy)
+		p.ID, p.OrgID, p.Name, p.Slug, p.Description, p.Status, p.CreatedBy, p.OwnerID, p.Visibility)
 	return database.MapError(row.Scan(&p.CreatedAt, &p.UpdatedAt, &p.Version))
 }
 
@@ -78,7 +83,7 @@ func (r *projectRepo) GetBySlug(ctx context.Context, slug string) (*Project, err
 	return &p, nil
 }
 
-func (r *projectRepo) List(ctx context.Context, req database.PageRequest) (database.Page[Project], error) {
+func (r *projectRepo) List(ctx context.Context, callerID string, req database.PageRequest) (database.Page[Project], error) {
 	req = req.Normalize()
 	cur, err := database.DecodeCursor(req.Cursor)
 	if err != nil {
@@ -89,12 +94,18 @@ func (r *projectRepo) List(ctx context.Context, req database.PageRequest) (datab
 		args []any
 	)
 	const tenantFilter = "org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid"
+	// Visibility filter: org-visible projects, plus any private project the
+	// caller owns or is an explicit member of. Org-admin override access to a
+	// single private project (GetProject/GetProjectBySlug) is handled
+	// separately in the service layer; this list intentionally hides other
+	// members' private projects by default.
+	const visFilter = `(visibility = 'org' OR owner_id = $1 OR id IN (SELECT project_id FROM project_members WHERE user_id = $1))`
 	if cur.IsZero() {
-		sql = "SELECT * FROM projects WHERE " + tenantFilter + " ORDER BY created_at DESC, id DESC LIMIT $1"
-		args = []any{req.Limit + 1}
+		sql = "SELECT * FROM projects WHERE " + tenantFilter + " AND " + visFilter + " ORDER BY created_at DESC, id DESC LIMIT $2"
+		args = []any{callerID, req.Limit + 1}
 	} else {
-		sql = "SELECT * FROM projects WHERE " + tenantFilter + " AND (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT $3"
-		args = []any{cur.CreatedAt, cur.ID, req.Limit + 1}
+		sql = "SELECT * FROM projects WHERE " + tenantFilter + " AND " + visFilter + " AND (created_at, id) < ($2, $3) ORDER BY created_at DESC, id DESC LIMIT $4"
+		args = []any{callerID, cur.CreatedAt, cur.ID, req.Limit + 1}
 	}
 	items, err := database.QueryAll[Project](ctx, r.db.Conn(ctx), sql, args...)
 	if err != nil {

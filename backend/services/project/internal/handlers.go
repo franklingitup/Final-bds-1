@@ -123,7 +123,13 @@ func (h *Handler) DeleteProject(c *fiber.Ctx) error {
 	if org == "" {
 		return errOrgRequired
 	}
-	if err := h.svc.DeleteProject(c.UserContext(), org, callerIdentity(c).UserID, projectID(c)); err != nil {
+	reason := c.Query("reason")
+	if reason == "" {
+		if body, err := parseBody[UpdateProjectRequest](c); err == nil && body.Reason != nil {
+			reason = *body.Reason
+		}
+	}
+	if err := h.svc.DeleteProject(c.UserContext(), org, callerIdentity(c).UserID, projectID(c), reason); err != nil {
 		return err
 	}
 	return c.SendStatus(fiber.StatusNoContent)
@@ -170,7 +176,13 @@ func (h *Handler) RemoveMember(c *fiber.Ctx) error {
 	if org == "" {
 		return errOrgRequired
 	}
-	if err := h.svc.RemoveMember(c.UserContext(), org, callerIdentity(c).UserID, projectID(c), c.Params("userId")); err != nil {
+	reason := c.Query("reason")
+	if reason == "" {
+		if body, err := parseBody[ChangeRoleRequest](c); err == nil && body.Reason != nil {
+			reason = *body.Reason
+		}
+	}
+	if err := h.svc.RemoveMember(c.UserContext(), org, callerIdentity(c).UserID, projectID(c), c.Params("userId"), reason); err != nil {
 		return err
 	}
 	return c.SendStatus(fiber.StatusNoContent)
@@ -185,7 +197,11 @@ func (h *Handler) ChangeMemberRole(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	m, err := h.svc.ChangeRole(c.UserContext(), org, callerIdentity(c).UserID, projectID(c), c.Params("userId"), req.Role)
+	reason := ""
+	if req.Reason != nil {
+		reason = *req.Reason
+	}
+	m, err := h.svc.ChangeRole(c.UserContext(), org, callerIdentity(c).UserID, projectID(c), c.Params("userId"), req.Role, reason)
 	if err != nil {
 		return err
 	}

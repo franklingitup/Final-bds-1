@@ -80,6 +80,9 @@ func (s *Service) CreateEnvironment(ctx context.Context, orgID, userID, appID st
 
 	err := s.tenant.WithTenant(ctx, orgID, func(ctx context.Context) error {
 		if err := s.envs.Create(ctx, env); err != nil {
+			if err == errNamespaceClaimed {
+				return err
+			}
 			if apperrors.From(err).Code == apperrors.CodeConflict {
 				return errEnvironmentNameTaken
 			}
@@ -141,6 +144,9 @@ func (s *Service) UpdateEnvironment(ctx context.Context, orgID, userID, envID st
 			env.OrderIndex = *req.OrderIndex
 		}
 		if err := s.envs.Update(ctx, env); err != nil {
+			if err == errNamespaceClaimed {
+				return err
+			}
 			if apperrors.From(err).Code == apperrors.CodeConflict {
 				return errEnvironmentNameTaken
 			}

@@ -347,6 +347,31 @@ type IngestMetricData struct {
 	Timestamp    int64             `json:"timestamp,omitempty"` // Unix ms
 }
 
+// ClusterSeriesRequest is the request for the cluster metrics series API.
+type ClusterSeriesRequest struct {
+	Series []string
+	Range  string
+	Step   string
+}
+
+// ClusterSeriesResponse is the response for the cluster metrics series API.
+type ClusterSeriesResponse struct {
+	ClusterID string                   `json:"clusterId"`
+	Start     string                   `json:"start"`
+	End       string                   `json:"end"`
+	Step      string                   `json:"step"`
+	Series    map[string][]SeriesPoint `json:"series"`
+	UpdatedAt string                   `json:"updatedAt"`
+}
+
+// SeriesPoint is a single point in a cluster metrics series, optionally
+// annotated with labels (e.g. capacity_type for node series).
+type SeriesPoint struct {
+	Timestamp string            `json:"timestamp"`
+	Value     float64           `json:"value"`
+	Labels    map[string]string `json:"labels,omitempty"`
+}
+
 // IngestLogsRequest is the request from agents to ingest logs.
 type IngestLogsRequest struct {
 	ClusterID string           `json:"clusterId"`

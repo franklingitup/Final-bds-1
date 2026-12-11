@@ -276,11 +276,37 @@ func (r *OrgMemberRepo) GetOrgMember(ctx context.Context, userID string) (*OrgMe
 	row := r.db.Conn(ctx).QueryRow(ctx, sql, userID)
 
 	var m OrgMember
-	err := row.Scan(&m.OrgID, &m.UserID, &m.Role, &m.Status)
+	var rawRole string
+	err := row.Scan(&m.OrgID, &m.UserID, &rawRole, &m.Status)
 	if err != nil {
 		return nil, database.MapError(err)
 	}
+	m.Role = normalizeOrgRole(rawRole)
 	return &m, nil
+}
+
+// normalizeOrgRole maps the tenant service's stored membership role (which
+// uses "owner"/"admin"/"developer"/"viewer", see services/tenant/internal
+// Role) onto the shared RBAC matrix's OrgRole values (which use "member" and
+// "auditor" for the two non-privileged tiers). Without this mapping, callers
+// reading organization_members.role directly -- as this adapter does, via a
+// shared DB connection rather than the tenant service's own API -- would
+// compare "developer"/"viewer" against a policy matrix that only knows
+// "member"/"auditor" and silently deny every action for non-admin members.
+// This must stay in lockstep with tenant's own Role.toAuthzRole mapping.
+func normalizeOrgRole(raw string) OrgRole {
+	switch raw {
+	case string(OrgOwner):
+		return OrgOwner
+	case string(OrgAdmin):
+		return OrgAdmin
+	case "developer":
+		return RoleMember
+	default:
+		// "viewer", or any other non-privileged/unrecognized role, maps onto
+		// the read-only Auditor bucket -- matching tenant's default case.
+		return OrgAuditor
+	}
 }
 
 // ProjectMemberRepo implements ProjectMemberStore using PostgreSQL.

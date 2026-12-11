@@ -561,3 +561,91 @@ func TestMarshalJSON_Nil(t *testing.T) {
 		t.Errorf("marshalJSON(nil) = %q, want %q", string(result), "{}")
 	}
 }
+
+func TestParseClusterRange(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		wantErr bool
+	}{
+		{name: "1h", input: "1h"},
+		{name: "6h", input: "6h"},
+		{name: "24h", input: "24h"},
+		{name: "7d", input: "7d"},
+		{name: "empty defaults to 1h", input: ""},
+		{name: "invalid", input: "banana", wantErr: true},
+		{name: "zero days rejected", input: "0d", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			start, end, err := parseClusterRange(tt.input)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("parseClusterRange(%q) error = %v, wantErr %v", tt.input, err, tt.wantErr)
+			}
+			if tt.wantErr {
+				return
+			}
+			if !start.Before(end) {
+				t.Errorf("start %v should be before end %v", start, end)
+			}
+		})
+	}
+
+	start, end, err := parseClusterRange("7d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotDays := end.Sub(start).Hours() / 24
+	if gotDays < 6.99 || gotDays > 7.01 {
+		t.Errorf("7d range = %v days, want ~7", gotDays)
+	}
+}
+
+func TestBucketSamples(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	step := time.Minute
+
+	noLabels := json.RawMessage(`{}`)
+	spotLabels := json.RawMessage(`{"capacity_type":"spot"}`)
+
+	samples := []MetricSample{
+		{MetricName: "cluster_cpu_used_cores", Value: 1.0, Timestamp: start, Labels: noLabels},
+		{MetricName: "cluster_cpu_used_cores", Value: 3.0, Timestamp: start.Add(10 * time.Second), Labels: noLabels},
+		{MetricName: "cluster_cpu_used_cores", Value: 5.0, Timestamp: start.Add(70 * time.Second), Labels: noLabels},
+		{MetricName: "cluster_nodes_ready", Value: 2, Timestamp: start, Labels: spotLabels},
+		{MetricName: "cluster_nodes_ready", Value: 2, Timestamp: start.Add(5 * time.Second), Labels: json.RawMessage(`{"capacity_type":"on-demand"}`)},
+	}
+
+	result := bucketSamples(samples, start, step)
+
+	cpuPoints, ok := result["cluster_cpu_used_cores"]
+	if !ok {
+		t.Fatal("expected cluster_cpu_used_cores series")
+	}
+	if len(cpuPoints) != 2 {
+		t.Fatalf("expected 2 buckets (minute 0 and minute 1), got %d", len(cpuPoints))
+	}
+	// First bucket averages 1.0 and 3.0 -> 2.0.
+	if cpuPoints[0].Value != 2.0 {
+		t.Errorf("bucket[0].Value = %v, want 2.0", cpuPoints[0].Value)
+	}
+	// Second bucket has a single sample -> 5.0.
+	if cpuPoints[1].Value != 5.0 {
+		t.Errorf("bucket[1].Value = %v, want 5.0", cpuPoints[1].Value)
+	}
+
+	// Distinct capacity_type labels produce distinct series keys.
+	if _, ok := result[`cluster_nodes_ready{capacity_type=spot}`]; !ok {
+		t.Error("expected a spot-labeled series key")
+	}
+	if _, ok := result[`cluster_nodes_ready{capacity_type=on-demand}`]; !ok {
+		t.Error("expected an on-demand-labeled series key")
+	}
+}
+
+func TestBucketSamples_Empty(t *testing.T) {
+	result := bucketSamples(nil, time.Now(), time.Minute)
+	if len(result) != 0 {
+		t.Errorf("expected no series for empty input, got %d", len(result))
+	}
+}

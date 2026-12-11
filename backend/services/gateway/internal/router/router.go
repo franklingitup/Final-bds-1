@@ -702,6 +702,9 @@ func (r *Router) registerObservabilityRoutes(v1, orgs fiber.Router) {
 	metrics.Get("/query_instant", svc.Handler())
 	metrics.Get("/:resourceType/:resourceId", svc.Handler())
 
+	// Cluster metrics series (Metrics tab).
+	orgs.Get("/clusters/:clusterId/metrics/series", svc.Handler())
+
 	// Logs.
 	logs := orgs.Group("/logs")
 	logs.Get("/query", svc.Handler())

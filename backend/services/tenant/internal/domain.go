@@ -108,6 +108,12 @@ type Invitation struct {
 	ExpiresAt  time.Time  `db:"expires_at"`
 	AcceptedBy *string    `db:"accepted_by"`
 	AcceptedAt *time.Time `db:"accepted_at"`
+	// Token is the plaintext invite token, set only on the in-memory Invitation
+	// returned from InviteMember (never persisted -- only TokenHash is stored).
+	// It lets the caller (an org admin/owner, already authorized to manage
+	// members) build a copyable invite link without a separate secret-delivery
+	// channel. It is intentionally excluded from InvitationView / ListInvitations.
+	Token string `db:"-"`
 }
 
 // ----------------------------------------------------------------------------

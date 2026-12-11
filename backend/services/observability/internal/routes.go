@@ -20,6 +20,9 @@ func RegisterRoutes(app *fiber.App, h *Handler, auth, agentAuth fiber.Handler) {
 	metrics.Get("/query_instant", h.QueryInstantMetrics)
 	metrics.Get("/:resourceType/:resourceId", h.GetResourceMetrics)
 
+	// Cluster metrics series (Metrics tab): nodes, pods, CPU, memory, volume, network
+	v1.Get("/organizations/:orgId/clusters/:clusterId/metrics/series", auth, h.GetClusterMetricsSeries)
+
 	// Logs (requires auth)
 	logs := v1.Group("/organizations/:orgId/logs", auth)
 	logs.Get("/query", h.QueryLogs)

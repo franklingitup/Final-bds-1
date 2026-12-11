@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/bdsplatform/platform/backend/libs/authz"
@@ -266,6 +268,166 @@ func aggregateLatestMetricSamples(samples []MetricSample) (float64, time.Time, b
 func parseUpdatedAt(value string) time.Time {
 	parsed, _ := time.Parse(time.RFC3339, value)
 	return parsed
+}
+
+// clusterSeriesNames lists every cluster-wide series the Metrics tab query API
+// will serve. A request for an unknown name is rejected rather than silently
+// ignored, so a frontend typo surfaces immediately.
+var clusterSeriesNames = map[string]bool{
+	"cluster_nodes_ready":              true,
+	"cluster_nodes_not_ready":          true,
+	"cluster_pods_pending":             true,
+	"cluster_pods_running":             true,
+	"cluster_pods_other":               true,
+	"cluster_cpu_used_cores":           true,
+	"cluster_cpu_requested_cores":      true,
+	"cluster_cpu_allocatable_cores":    true,
+	"cluster_memory_used_bytes":        true,
+	"cluster_memory_requested_bytes":   true,
+	"cluster_memory_allocatable_bytes": true,
+	"cluster_volume_used_bytes":        true,
+	"cluster_volume_capacity_bytes":    true,
+	"cluster_network_rx_bytes_per_sec": true,
+	"cluster_network_tx_bytes_per_sec": true,
+}
+
+// QueryClusterSeries returns downsampled cluster metric series for the Metrics
+// tab: nodes, pods, CPU, memory, volume and network. It reads directly from
+// metric_samples (the agent's ingest path), bucketing samples into req.Step
+// windows in application code so callers do not depend on Postgres-specific
+// time-bucketing functions.
+func (s *Service) QueryClusterSeries(ctx context.Context, orgID, userID, clusterID string, req ClusterSeriesRequest) (*ClusterSeriesResponse, error) {
+	if _, err := s.authSvc.AuthorizeOrgRead(ctx, orgID, userID); err != nil {
+		return nil, err
+	}
+	if s.metricSamples == nil {
+		return nil, apperrors.Internal("metric storage not configured")
+	}
+
+	start, end, err := parseClusterRange(req.Range)
+	if err != nil {
+		return nil, apperrors.Validation(err.Error())
+	}
+
+	step := 60 * time.Second
+	if req.Step != "" {
+		d, err := time.ParseDuration(req.Step)
+		if err != nil || d <= 0 {
+			return nil, apperrors.Validation("invalid step")
+		}
+		step = d
+	}
+
+	names := req.Series
+	if len(names) == 0 {
+		for name := range clusterSeriesNames {
+			names = append(names, name)
+		}
+	}
+	for _, name := range names {
+		if !clusterSeriesNames[name] {
+			return nil, apperrors.Validation(fmt.Sprintf("unknown series %q", name))
+		}
+	}
+
+	resp := &ClusterSeriesResponse{
+		ClusterID: clusterID,
+		Start:     start.Format(time.RFC3339),
+		End:       end.Format(time.RFC3339),
+		Step:      step.String(),
+		Series:    make(map[string][]SeriesPoint),
+		UpdatedAt: time.Now().Format(time.RFC3339),
+	}
+
+	err = s.tenant.WithTenant(ctx, orgID, func(ctx context.Context) error {
+		samples, err := s.metricSamples.ListByResourceInRange(ctx, ResourceCluster, clusterID, names, start, end)
+		if err != nil {
+			return err
+		}
+		for name, points := range bucketSamples(samples, start, step) {
+			resp.Series[name] = points
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Ensure every requested series is present (even if empty) so the frontend
+	// can render a deliberate empty state instead of a missing key.
+	for _, name := range names {
+		if _, ok := resp.Series[name]; !ok {
+			resp.Series[name] = []SeriesPoint{}
+		}
+	}
+
+	return resp, nil
+}
+
+// bucketSamples groups raw, timestamp-ordered samples into fixed-width time
+// buckets starting at start, averaging values per (metric_name, label-set)
+// series. Samples with distinguishing labels (currently just capacity_type on
+// node series) are kept as separate series keyed "metric_name{label=value}".
+func bucketSamples(samples []MetricSample, start time.Time, step time.Duration) map[string][]SeriesPoint {
+	type bucketKey struct {
+		series string
+		bucket int64
+	}
+	type accum struct {
+		sum    float64
+		count  int
+		labels map[string]string
+	}
+	buckets := make(map[bucketKey]*accum)
+	order := make(map[string][]int64)
+	seriesLabels := make(map[string]map[string]string)
+
+	for _, s := range samples {
+		var labels map[string]string
+		_ = json.Unmarshal(s.Labels, &labels)
+
+		seriesKey := s.MetricName
+		if ct, ok := labels["capacity_type"]; ok && ct != "" {
+			seriesKey = s.MetricName + "{capacity_type=" + ct + "}"
+		}
+
+		bucketIdx := int64(s.Timestamp.Sub(start) / step)
+		key := bucketKey{series: seriesKey, bucket: bucketIdx}
+		a, ok := buckets[key]
+		if !ok {
+			a = &accum{labels: labels}
+			buckets[key] = a
+			order[seriesKey] = append(order[seriesKey], bucketIdx)
+			seriesLabels[seriesKey] = labels
+		}
+		a.sum += s.Value
+		a.count++
+	}
+
+	result := make(map[string][]SeriesPoint)
+	for seriesKey, bucketIdxs := range order {
+		sortInt64s(bucketIdxs)
+		points := make([]SeriesPoint, 0, len(bucketIdxs))
+		for _, idx := range bucketIdxs {
+			a := buckets[bucketKey{series: seriesKey, bucket: idx}]
+			ts := start.Add(time.Duration(idx) * step)
+			points = append(points, SeriesPoint{
+				Timestamp: ts.Format(time.RFC3339),
+				Value:     a.sum / float64(a.count),
+				Labels:    a.labels,
+			})
+		}
+		result[seriesKey] = points
+	}
+	return result
+}
+
+func sortInt64s(s []int64) {
+	for i := 1; i < len(s); i++ {
+		for j := i; j > 0 && s[j-1] > s[j]; j-- {
+			s[j-1], s[j] = s[j], s[j-1]
+		}
+	}
 }
 
 func (s *Service) fetchApplicationMetrics(ctx context.Context, metrics *ResourceMetrics, appID string) {
@@ -825,6 +987,31 @@ func parseTimeRange(startStr, endStr string) (time.Time, time.Time, error) {
 	}
 
 	return start, end, nil
+}
+
+// parseClusterRange parses the Metrics tab's range selector values
+// ("1h", "6h", "24h", "7d") into a [start, now] window. time.ParseDuration
+// does not accept a "d" (day) suffix, so that case is handled explicitly.
+func parseClusterRange(rangeStr string) (time.Time, time.Time, error) {
+	end := time.Now()
+	if rangeStr == "" {
+		rangeStr = "1h"
+	}
+
+	if strings.HasSuffix(rangeStr, "d") {
+		daysStr := strings.TrimSuffix(rangeStr, "d")
+		days, err := strconv.Atoi(daysStr)
+		if err != nil || days <= 0 {
+			return time.Time{}, time.Time{}, fmt.Errorf("invalid range %q", rangeStr)
+		}
+		return end.Add(-time.Duration(days) * 24 * time.Hour), end, nil
+	}
+
+	d, err := time.ParseDuration(rangeStr)
+	if err != nil || d <= 0 {
+		return time.Time{}, time.Time{}, fmt.Errorf("invalid range %q", rangeStr)
+	}
+	return end.Add(-d), end, nil
 }
 
 func aggregateHealth(checks []HealthCheck) string {

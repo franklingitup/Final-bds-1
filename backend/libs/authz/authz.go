@@ -40,6 +40,7 @@ const (
 	ActionManageClusters Action = "clusters:manage"
 	ActionReadClusters   Action = "clusters:read"
 	ActionManageProject  Action = "project:manage"
+	ActionCreateProject  Action = "project:create"
 	ActionDeploy         Action = "deployment:write"
 	ActionReadDeployment Action = "deployment:read"
 	ActionReadSecrets    Action = "secrets:read"   // Read secret metadata
@@ -85,12 +86,16 @@ func NewPolicyAuthorizer() *PolicyAuthorizer {
 			OrgOwner: allActions(),
 			OrgAdmin: set(
 				ActionManageMembers, ActionManageClusters, ActionReadClusters,
-				ActionManageProject, ActionDeploy, ActionReadDeployment,
+				ActionManageProject, ActionCreateProject, ActionDeploy, ActionReadDeployment,
 				ActionReadSecrets, ActionWriteSecrets, ActionManageSecrets,
 				ActionManageDomains, ActionReadLogs, ActionReadAudit,
 			),
+			// RoleMember may create their own (private, by default) project/workspace
+			// and deploy into it, but cannot manage projects they do not own or belong
+			// to -- that still requires ActionManageProject via an org-admin override
+			// or a project-level role.
 			RoleMember: set(
-				ActionReadClusters, ActionReadDeployment, ActionReadLogs,
+				ActionReadClusters, ActionReadDeployment, ActionReadLogs, ActionCreateProject,
 			),
 			OrgAuditor: set(
 				ActionReadAudit, ActionReadClusters, ActionReadDeployment, ActionReadLogs,
@@ -152,7 +157,7 @@ func set(actions ...Action) map[Action]bool {
 func allActions() map[Action]bool {
 	return set(
 		ActionManageOrg, ActionManageMembers, ActionManageClusters, ActionReadClusters,
-		ActionManageProject, ActionDeploy, ActionReadDeployment,
+		ActionManageProject, ActionCreateProject, ActionDeploy, ActionReadDeployment,
 		ActionReadSecrets, ActionWriteSecrets, ActionManageSecrets,
 		ActionManageDomains, ActionReadLogs, ActionReadAudit,
 	)

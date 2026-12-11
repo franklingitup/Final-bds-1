@@ -142,6 +142,10 @@ func (h *Handler) InviteMember(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
 		"invitationId": inv.ID,
 		"status":       inv.Status,
+		// token is the one-time invite secret, returned only here (not on
+		// list/get) so the inviter -- already authorized to manage members --
+		// can build a copyable invite link with no SMTP dependency.
+		"token": inv.Token,
 	})
 }
 

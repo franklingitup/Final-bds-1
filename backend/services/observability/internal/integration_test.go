@@ -4,9 +4,11 @@ package observability
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -59,6 +61,8 @@ func obsTestDB(t *testing.T) *database.DB {
 	t.Cleanup(func() {
 		ctx := context.Background()
 		db.Conn(ctx).Exec(ctx, `DELETE FROM dashboards WHERE org_id IN (
+			SELECT id FROM organizations WHERE name LIKE 'obs-integ-%')`)
+		db.Conn(ctx).Exec(ctx, `DELETE FROM metric_samples WHERE org_id IN (
 			SELECT id FROM organizations WHERE name LIKE 'obs-integ-%')`)
 		db.Conn(ctx).Exec(ctx, `DELETE FROM organizations WHERE name LIKE 'obs-integ-%'`)
 		db.Close()
@@ -175,4 +179,117 @@ func TestIntegration_Observability_CrossTenant(t *testing.T) {
 		apperrors.From(err).Code == apperrors.CodeNotFound ||
 			apperrors.From(err).Code == apperrors.CodeForbidden,
 		"org B must not access org A dashboard, got: %v", err)
+}
+
+// ----------------------------------------------------------------------------
+// Cluster Metrics Series API (Stage 3)
+// ----------------------------------------------------------------------------
+
+func TestIntegration_Observability_ClusterSeries(t *testing.T) {
+	db := obsTestDB(t)
+	svc, orgID, userID := obsTestService(t, db)
+	ctx := context.Background()
+
+	clusterID := uuid.NewString()
+	now := time.Now()
+
+	// Ingest a handful of raw samples spanning ~3 minutes, including a
+	// capacity_type-labeled series, exactly as the agent's metricscollector
+	// would ship them.
+	err := svc.IngestMetrics(ctx, orgID, IngestMetricsRequest{
+		ClusterID: clusterID,
+		Metrics: []IngestMetricData{
+			{Name: "cluster_cpu_used_cores", ResourceType: ResourceCluster, ResourceID: clusterID, Value: 1.0, Timestamp: now.Add(-3 * time.Minute).UnixMilli()},
+			{Name: "cluster_cpu_used_cores", ResourceType: ResourceCluster, ResourceID: clusterID, Value: 2.0, Timestamp: now.Add(-2 * time.Minute).UnixMilli()},
+			{Name: "cluster_cpu_used_cores", ResourceType: ResourceCluster, ResourceID: clusterID, Value: 3.0, Timestamp: now.Add(-1 * time.Minute).UnixMilli()},
+			{Name: "cluster_nodes_ready", ResourceType: ResourceCluster, ResourceID: clusterID, Value: 1, Labels: map[string]string{"capacity_type": "on-demand"}, Timestamp: now.Add(-1 * time.Minute).UnixMilli()},
+		},
+	})
+	require.NoError(t, err)
+
+	resp, err := svc.QueryClusterSeries(ctx, orgID, userID, clusterID, ClusterSeriesRequest{
+		Series: []string{"cluster_cpu_used_cores", "cluster_nodes_ready"},
+		Range:  "1h",
+		Step:   "60s",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, clusterID, resp.ClusterID)
+
+	cpuSeries, ok := resp.Series["cluster_cpu_used_cores"]
+	require.True(t, ok)
+	assert.GreaterOrEqual(t, len(cpuSeries), 2, "expected at least 2 one-minute buckets of CPU data")
+
+	nodeSeries, ok := resp.Series["cluster_nodes_ready{capacity_type=on-demand}"]
+	require.True(t, ok)
+	require.Len(t, nodeSeries, 1)
+	assert.Equal(t, float64(1), nodeSeries[0].Value)
+
+	// An unknown series name must be rejected, not silently dropped.
+	_, err = svc.QueryClusterSeries(ctx, orgID, userID, clusterID, ClusterSeriesRequest{
+		Series: []string{"not_a_real_series"},
+		Range:  "1h",
+	})
+	assert.True(t, apperrors.From(err).Code == apperrors.CodeValidation, "expected validation error, got: %v", err)
+}
+
+func TestIntegration_Observability_Downsample(t *testing.T) {
+	db := obsTestDB(t)
+	_, orgID, _ := obsTestService(t, db)
+	ctx := context.Background()
+
+	store := NewMetricSampleStore(db)
+	clusterID := uuid.NewString()
+	old := time.Now().Add(-48 * time.Hour)
+
+	err := db.WithTenant(ctx, orgID, func(ctx context.Context) error {
+		for i := 0; i < 3; i++ {
+			s := &MetricSample{
+				OrgID:        orgID,
+				MetricName:   "cluster_cpu_used_cores",
+				ResourceType: ResourceCluster,
+				ResourceID:   clusterID,
+				Value:        float64(i + 1),
+				Timestamp:    old.Add(time.Duration(i) * time.Second),
+				PeriodStart:  old,
+				PeriodEnd:    old,
+			}
+			if err := store.Create(ctx, s); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	require.NoError(t, err)
+
+	err = db.WithTenant(ctx, orgID, func(ctx context.Context) error {
+		collapsed, err := store.Downsample(ctx, time.Now().Add(-1*time.Hour), 5*time.Minute)
+		require.NoError(t, err)
+		assert.Equal(t, 3, collapsed, "all 3 raw samples should collapse into one bucket")
+		return nil
+	})
+	require.NoError(t, err)
+
+	err = db.WithTenant(ctx, orgID, func(ctx context.Context) error {
+		samples, err := store.ListByResourceInRange(ctx, ResourceCluster, clusterID,
+			[]string{"cluster_cpu_used_cores"}, old.Add(-10*time.Minute), time.Now())
+		require.NoError(t, err)
+		require.Len(t, samples, 1, "3 raw samples should have become 1 downsampled sample")
+		assert.InDelta(t, 2.0, samples[0].Value, 0.0001, "downsampled value should be the average (1+2+3)/3")
+
+		var labels map[string]string
+		require.NoError(t, json.Unmarshal(samples[0].Labels, &labels))
+		assert.Equal(t, "bucket", labels["resolution"])
+		return nil
+	})
+	require.NoError(t, err)
+
+	// Running Downsample again must be a no-op (idempotent): already-bucketed
+	// rows are excluded by the resolution="bucket" marker.
+	err = db.WithTenant(ctx, orgID, func(ctx context.Context) error {
+		collapsed, err := store.Downsample(ctx, time.Now().Add(-1*time.Hour), 5*time.Minute)
+		require.NoError(t, err)
+		assert.Equal(t, 0, collapsed)
+		return nil
+	})
+	require.NoError(t, err)
 }

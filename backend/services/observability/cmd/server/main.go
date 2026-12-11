@@ -99,6 +99,14 @@ func main() {
 	// Create handler
 	handler := observability.NewHandler(svc, log)
 
+	// Start the retention/downsample job for metric_samples in the background.
+	// Raw samples age out to 5-minute buckets after 24h and everything is
+	// deleted after 30 days (see Stage 2 storage decision).
+	retentionCtx, cancelRetention := context.WithCancel(context.Background())
+	defer cancelRetention()
+	retentionJob := observability.NewRetentionJob(db, db, metricSampleStore, observability.DefaultRetentionConfig(), log)
+	go retentionJob.Run(retentionCtx)
+
 	// Create token verifier for user auth
 	verifier := observability.NewTokenVerifier(cfg.Auth)
 

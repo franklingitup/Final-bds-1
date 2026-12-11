@@ -310,6 +310,11 @@ func (s *Service) InviteMember(ctx context.Context, userID, orgID string, req In
 		OrgID: orgID, InvitationID: inv.ID, Email: inv.Email, Role: inv.Role,
 		Token: token, DeliveryRef: inv.ID,
 	})
+	// Set on the in-memory value only (never persisted -- see Invitation.Token)
+	// so the caller, who is already authorized to manage members, can build a
+	// copyable invite link without a separate secret-delivery channel (e.g.
+	// SMTP). This is the only place the plaintext token is attached.
+	inv.Token = token
 	return inv, nil
 }
 

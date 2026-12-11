@@ -40,11 +40,30 @@ func (f *fakeEnvironmentStore) Create(ctx context.Context, e *Environment) error
 	if _, exists := f.byName[key]; exists {
 		return apperrors.Conflict("environment name taken")
 	}
+	if f.namespaceClaimed(e.ClusterID, e.Namespace, "") {
+		return errNamespaceClaimed
+	}
 	e.CreatedAt = time.Now()
 	e.UpdatedAt = time.Now()
 	f.envs[e.ID] = e
 	f.byName[key] = e
 	return nil
+}
+
+// namespaceClaimed mirrors the environments_cluster_namespace_uniq DB
+// constraint: no two environments (regardless of application/project) may
+// share the same (clusterID, namespace) pair. excludeID lets Update check
+// without tripping over its own existing row.
+func (f *fakeEnvironmentStore) namespaceClaimed(clusterID, namespace, excludeID string) bool {
+	for _, e := range f.envs {
+		if e.ID == excludeID {
+			continue
+		}
+		if e.ClusterID == clusterID && e.Namespace == namespace {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *fakeEnvironmentStore) GetByID(ctx context.Context, id string) (*Environment, error) {
@@ -68,6 +87,9 @@ func (f *fakeEnvironmentStore) List(ctx context.Context, appID string) ([]Enviro
 func (f *fakeEnvironmentStore) Update(ctx context.Context, e *Environment) error {
 	if _, ok := f.envs[e.ID]; !ok {
 		return apperrors.NotFound("environment not found")
+	}
+	if f.namespaceClaimed(e.ClusterID, e.Namespace, e.ID) {
+		return errNamespaceClaimed
 	}
 	f.envs[e.ID] = e
 	return nil
@@ -382,6 +404,51 @@ func TestCreateEnvironment_DuplicateName(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Equal(t, apperrors.CodeConflict, apperrors.From(err).Code)
+}
+
+// TestCreateEnvironment_NamespaceClaimedByAnotherProject verifies the Step 5
+// requirement: a Kubernetes namespace on a given cluster belongs to exactly
+// one project. Two different applications (standing in for two different
+// projects) cannot both claim the same (clusterID, namespace) pair.
+func TestCreateEnvironment_NamespaceClaimedByAnotherProject(t *testing.T) {
+	svc, apps, _, _, _, _, _ := newTestServiceFull()
+	ctx := context.Background()
+
+	orgID := uuid.NewString()
+	userID := uuid.NewString()
+	clusterID := uuid.NewString()
+
+	// Application A belongs to "Project A".
+	appA := &Application{ProjectID: uuid.NewString(), Name: "App A", Slug: "app-a"}
+	appA.OrgID = orgID
+	require.NoError(t, apps.Create(ctx, appA))
+
+	// Application B belongs to a *different* project entirely.
+	appB := &Application{ProjectID: uuid.NewString(), Name: "App B", Slug: "app-b"}
+	appB.OrgID = orgID
+	require.NoError(t, apps.Create(ctx, appB))
+
+	_, err := svc.CreateEnvironment(ctx, orgID, userID, appA.ID, CreateEnvironmentRequest{
+		Name: "production", Namespace: "shared-ns", ClusterID: clusterID,
+	})
+	require.NoError(t, err)
+
+	// Project B's application tries to claim the same namespace on the same
+	// cluster -- must be rejected, even though the environment NAME differs
+	// (so this is not just the existing duplicate-name check).
+	_, err = svc.CreateEnvironment(ctx, orgID, userID, appB.ID, CreateEnvironmentRequest{
+		Name: "prod-b", Namespace: "shared-ns", ClusterID: clusterID,
+	})
+	require.ErrorIs(t, err, errNamespaceClaimed)
+	assert.Equal(t, apperrors.CodeConflict, apperrors.From(err).Code)
+
+	// The same namespace name on a *different* cluster is fine -- the
+	// constraint is scoped per-cluster, not global.
+	otherCluster := uuid.NewString()
+	_, err = svc.CreateEnvironment(ctx, orgID, userID, appB.ID, CreateEnvironmentRequest{
+		Name: "prod-b", Namespace: "shared-ns", ClusterID: otherCluster,
+	})
+	require.NoError(t, err)
 }
 
 func TestCreateEnvironment_ValidationErrors(t *testing.T) {

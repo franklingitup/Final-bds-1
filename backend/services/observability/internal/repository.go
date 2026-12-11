@@ -3,6 +3,8 @@ package observability
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -75,7 +77,15 @@ type LogStreamStore interface {
 type MetricSampleStore interface {
 	Create(ctx context.Context, s *MetricSample) error
 	ListByResource(ctx context.Context, resourceType, resourceID, metricName string, limit int) ([]MetricSample, error)
+	// ListByResourceInRange returns samples for the given resource and metric
+	// names within [start, end], ordered oldest-first, for series queries.
+	ListByResourceInRange(ctx context.Context, resourceType, resourceID string, metricNames []string, start, end time.Time) ([]MetricSample, error)
 	DeleteOld(ctx context.Context, before int) error // Delete samples older than N days
+	// Downsample replaces raw samples older than cutoff (and not already
+	// downsampled) with one averaged sample per bucket/series, tagged with
+	// labels["resolution"]="bucket". It is a no-op below the configured
+	// minimum age so recent data stays at full resolution.
+	Downsample(ctx context.Context, cutoff time.Time, bucket time.Duration) (int, error)
 }
 
 // ----------------------------------------------------------------------------
@@ -655,9 +665,118 @@ func (r *metricSampleRepo) ListByResource(ctx context.Context, resourceType, res
 }
 
 func (r *metricSampleRepo) DeleteOld(ctx context.Context, olderThanDays int) error {
-	const sql = `DELETE FROM metric_samples WHERE timestamp < now() - ($1 || ' days')::interval`
-	_, err := r.db.Conn(ctx).Exec(ctx, sql, olderThanDays)
+	// Pass a complete interval literal (e.g. "30 days") rather than
+	// concatenating an integer parameter with a string in SQL: pgx's binary
+	// protocol cannot encode an int64 into a parameter Postgres has typed as
+	// text via `$1 || ' days'`.
+	const sql = `DELETE FROM metric_samples WHERE timestamp < now() - $1::interval
+		AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid`
+	_, err := r.db.Conn(ctx).Exec(ctx, sql, fmt.Sprintf("%d days", olderThanDays))
 	return database.MapError(err)
+}
+
+func (r *metricSampleRepo) ListByResourceInRange(ctx context.Context, resourceType, resourceID string, metricNames []string, start, end time.Time) ([]MetricSample, error) {
+	return database.QueryAll[MetricSample](ctx, r.db.Conn(ctx),
+		`SELECT * FROM metric_samples
+		 WHERE resource_type = $1 AND resource_id = $2
+		   AND metric_name = ANY($3)
+		   AND timestamp >= $4 AND timestamp <= $5
+		 ORDER BY timestamp ASC`,
+		resourceType, resourceID, metricNames, start, end)
+}
+
+// Downsample aggregates raw samples older than cutoff into one averaged
+// sample per (metric_name, resource_type, resource_id, labels, bucket),
+// deletes the raw rows it aggregated, and inserts the aggregate rows marked
+// with labels["resolution"]="bucket" so a later call never re-aggregates
+// already-downsampled data. Returns the number of raw rows collapsed.
+func (r *metricSampleRepo) Downsample(ctx context.Context, cutoff time.Time, bucket time.Duration) (int, error) {
+	bucketSeconds := int64(bucket.Seconds())
+	if bucketSeconds <= 0 {
+		bucketSeconds = 300
+		bucket = 300 * time.Second
+	}
+
+	// metric_samples has no FORCE ROW LEVEL SECURITY, so the owning service
+	// role bypasses the tenant_isolation policy entirely; this maintenance
+	// query therefore adds an explicit org_id filter (defense in depth) so
+	// each call only ever touches the single organization the caller scoped
+	// via tenant.WithTenant, never every tenant's data at once.
+	const selectSQL = `
+SELECT org_id, metric_name, resource_type, resource_id, labels,
+       to_timestamp(floor(extract(epoch from timestamp) / $1) * $1) AS bucket_ts,
+       avg(value) AS avg_value,
+       count(*) AS sample_count
+FROM metric_samples
+WHERE timestamp < $2
+  AND org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+  AND labels->>'resolution' IS DISTINCT FROM 'bucket'
+GROUP BY org_id, metric_name, resource_type, resource_id, labels, bucket_ts`
+
+	rows, err := r.db.Conn(ctx).Query(ctx, selectSQL, bucketSeconds, cutoff)
+	if err != nil {
+		return 0, database.MapError(err)
+	}
+
+	type aggRow struct {
+		orgID, metricName, resourceType, resourceID string
+		labels                                      json.RawMessage
+		bucketTS                                     time.Time
+		avgValue                                     float64
+		sampleCount                                  int64
+	}
+	var aggs []aggRow
+	for rows.Next() {
+		var a aggRow
+		if err := rows.Scan(&a.orgID, &a.metricName, &a.resourceType, &a.resourceID, &a.labels, &a.bucketTS, &a.avgValue, &a.sampleCount); err != nil {
+			rows.Close()
+			return 0, database.MapError(err)
+		}
+		aggs = append(aggs, a)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, database.MapError(err)
+	}
+
+	if len(aggs) == 0 {
+		return 0, nil
+	}
+
+	var collapsed int
+	for _, a := range aggs {
+		var labels map[string]string
+		_ = json.Unmarshal(a.labels, &labels)
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		labels["resolution"] = "bucket"
+		labelsJSON, _ := json.Marshal(labels)
+
+		// Both statements run against the caller's connection/transaction
+		// (r.db.Conn(ctx)); callers are expected to invoke Downsample inside
+		// tenant.WithTenant so this pair commits or rolls back atomically with
+		// the rest of that transaction.
+		bucketEndForDelete := a.bucketTS.Add(bucket)
+		if _, err := r.db.Conn(ctx).Exec(ctx,
+			`DELETE FROM metric_samples
+			 WHERE org_id = $1 AND metric_name = $2 AND resource_type = $3 AND resource_id = $4 AND labels = $5
+			   AND timestamp >= $6 AND timestamp < $7`,
+			a.orgID, a.metricName, a.resourceType, a.resourceID, a.labels, a.bucketTS, bucketEndForDelete); err != nil {
+			return collapsed, database.MapError(err)
+		}
+
+		bucketEnd := a.bucketTS.Add(bucket)
+		if _, err := r.db.Conn(ctx).Exec(ctx,
+			`INSERT INTO metric_samples (id, org_id, metric_name, resource_type, resource_id, labels, value, timestamp, period_start, period_end)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9)`,
+			uuid.NewString(), a.orgID, a.metricName, a.resourceType, a.resourceID, labelsJSON, a.avgValue, a.bucketTS, bucketEnd); err != nil {
+			return collapsed, database.MapError(err)
+		}
+		collapsed += int(a.sampleCount)
+	}
+
+	return collapsed, nil
 }
 
 // Helper to marshal data to JSON

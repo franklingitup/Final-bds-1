@@ -19,6 +19,10 @@ var (
 	// Environment errors.
 	errEnvironmentNotFound          = apperrors.NotFound("environment not found")
 	errEnvironmentNameTaken         = apperrors.Conflict("an environment with that name already exists for this application")
+	// errNamespaceClaimed is returned when a cluster+namespace pair is
+	// already in use by an environment belonging to a different project.
+	// Enforced by the environments_cluster_namespace_uniq DB constraint.
+	errNamespaceClaimed = apperrors.Conflict("this namespace is already claimed by another project on this cluster")
 	errEnvironmentApplicationMismatch = apperrors.Validation("source and target environments must belong to the same application")
 	errSameEnvironment              = apperrors.Validation("source and target environment must be different")
 

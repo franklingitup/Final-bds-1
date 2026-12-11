@@ -193,7 +193,7 @@ func TestIntegration_MembershipLifecycle(t *testing.T) {
 	}
 
 	// Change role.
-	changed, err := svc.ChangeRole(ctx, orgID, creator, p.ID, newUser, RoleViewer)
+	changed, err := svc.ChangeRole(ctx, orgID, creator, p.ID, newUser, RoleViewer, "")
 	if err != nil {
 		t.Fatalf("change role: %v", err)
 	}
@@ -203,7 +203,7 @@ func TestIntegration_MembershipLifecycle(t *testing.T) {
 	assertOutboxHas(t, db, orgID, EventRoleChanged)
 
 	// Remove member.
-	if err := svc.RemoveMember(ctx, orgID, creator, p.ID, newUser); err != nil {
+	if err := svc.RemoveMember(ctx, orgID, creator, p.ID, newUser, ""); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
 	assertOutboxHas(t, db, orgID, EventMemberRemoved)
@@ -222,7 +222,7 @@ func TestIntegration_DeleteProject(t *testing.T) {
 		t.Fatalf("create project: %v", err)
 	}
 
-	if err := svc.DeleteProject(ctx, orgID, creator, p.ID); err != nil {
+	if err := svc.DeleteProject(ctx, orgID, creator, p.ID, ""); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	assertOutboxHas(t, db, orgID, EventProjectDeleted)
@@ -295,12 +295,12 @@ func TestIntegration_LastAdminProtection(t *testing.T) {
 	})
 
 	// Cannot demote the last admin.
-	if _, err := svc.ChangeRole(ctx, orgID, creator, p.ID, creator, RoleDeveloper); err != errLastAdmin {
+	if _, err := svc.ChangeRole(ctx, orgID, creator, p.ID, creator, RoleDeveloper, ""); err != errLastAdmin {
 		t.Errorf("expected errLastAdmin, got %v", err)
 	}
 
 	// Cannot remove the last admin.
-	if err := svc.RemoveMember(ctx, orgID, creator, p.ID, creator); err != errLastAdmin {
+	if err := svc.RemoveMember(ctx, orgID, creator, p.ID, creator, ""); err != errLastAdmin {
 		t.Errorf("expected errLastAdmin, got %v", err)
 	}
 }
