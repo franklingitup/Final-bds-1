@@ -100,15 +100,26 @@ export interface Project {
   name: string;
   slug: string;
   description?: string;
+  status?: string;
+  // ownerId is the user who owns this project/workspace.
+  ownerId?: string;
+  // visibility is "private" (default for new projects -- only the owner,
+  // explicit members, and org owner/admin override can see it) or "org"
+  // (visible to every org member, the pre-existing default).
+  visibility?: "private" | "org";
   createdAt: string;
   updatedAt: string;
 }
+
+// "deployer" is accepted by the API as an alias of "developer"; the UI
+// always displays/sends "deployer" since that's the org-admin-facing term.
+export type ProjectRole = "admin" | "deployer" | "viewer";
 
 export interface ProjectMember {
   id: string;
   userId: string;
   projectId: string;
-  role: "admin" | "developer" | "viewer";
+  role: ProjectRole | "developer";
   user: User;
   createdAt: string;
 }
@@ -117,11 +128,15 @@ export interface CreateProjectRequest {
   name: string;
   slug: string;
   description?: string;
+  visibility?: "private" | "org";
 }
 
 export interface UpdateProjectRequest {
   name?: string;
   description?: string;
+  // reason is required only when acting as an org owner/admin override on a
+  // project you are not a member of; omit it for ordinary project actions.
+  reason?: string;
 }
 
 // Cluster types
@@ -204,6 +219,22 @@ export interface ClusterPod {
    * metrics-server is available) live usage. Omitted/empty when the agent
    * collected the pod before this field existed. */
   containers?: PodContainer[];
+}
+
+// Cluster Metrics tab: nodes, pods, CPU, memory, volume, network series.
+export interface ClusterSeriesPoint {
+  timestamp: string;
+  value: number;
+  labels?: Record<string, string>;
+}
+
+export interface ClusterMetricsSeriesResponse {
+  clusterId: string;
+  start: string;
+  end: string;
+  step: string;
+  series: Record<string, ClusterSeriesPoint[]>;
+  updatedAt: string;
 }
 
 // Secret types

@@ -6,6 +6,7 @@ import type {
   Heartbeat,
   PaginatedResponse,
   ClusterPod,
+  ClusterMetricsSeriesResponse,
 } from "@/types/api";
 
 export const clustersApi = {
@@ -72,6 +73,22 @@ export const clustersApi = {
     return apiClient.get<{ items: ClusterPod[] }>(
       `/v1/organizations/${orgId}/clusters/${clusterId}/pods`,
       params
+    );
+  },
+
+  // Metrics (cluster Metrics tab): nodes, pods, CPU, memory, volume, network
+  async getMetricsSeries(
+    orgId: string,
+    clusterId: string,
+    params: { series?: string[]; range: string; step?: string }
+  ): Promise<ClusterMetricsSeriesResponse> {
+    return apiClient.get<ClusterMetricsSeriesResponse>(
+      `/v1/organizations/${orgId}/clusters/${clusterId}/metrics/series`,
+      {
+        range: params.range,
+        step: params.step,
+        series: params.series?.join(","),
+      }
     );
   },
 };

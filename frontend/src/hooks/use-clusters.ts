@@ -132,3 +132,20 @@ export function useClusterPods(
     refetchInterval: 30000,
   });
 }
+
+// Cluster Metrics tab (nodes, pods, CPU, memory, volume, network). Polls
+// every 30s so the charts and "last updated" label stay current while a
+// user has the tab open, matching the refresh cadence of the Pods tab.
+export function useClusterMetricsSeries(
+  orgId: string,
+  clusterId: string,
+  range: string,
+  series?: string[]
+) {
+  return useQuery({
+    queryKey: ["organizations", orgId, "clusters", clusterId, "metrics", "series", range, series],
+    queryFn: () => clustersApi.getMetricsSeries(orgId, clusterId, { range, series }),
+    enabled: !!orgId && !!clusterId,
+    refetchInterval: 30000,
+  });
+}

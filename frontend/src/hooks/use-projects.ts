@@ -69,7 +69,8 @@ export function useDeleteProject(orgId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (projectId: string) => projectsApi.delete(orgId, projectId),
+    mutationFn: ({ projectId, reason }: { projectId: string; reason?: string }) =>
+      projectsApi.delete(orgId, projectId, reason),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["organizations", orgId, "projects"] });
       toast({ title: "Project deleted successfully" });
@@ -96,7 +97,7 @@ export function useAddProjectMember(orgId: string, projectId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (data: { userId: string; role: string }) =>
+    mutationFn: (data: { userId: string; role: string; reason?: string }) =>
       projectsApi.addMember(orgId, projectId, data),
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -118,8 +119,8 @@ export function useUpdateProjectMemberRole(orgId: string, projectId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ memberId, role }: { memberId: string; role: string }) =>
-      projectsApi.updateMemberRole(orgId, projectId, memberId, role),
+    mutationFn: ({ memberId, role, reason }: { memberId: string; role: string; reason?: string }) =>
+      projectsApi.updateMemberRole(orgId, projectId, memberId, role, reason),
     onSuccess: () => {
       queryClient.invalidateQueries({
         queryKey: ["organizations", orgId, "projects", projectId, "members"],
@@ -140,7 +141,8 @@ export function useRemoveProjectMember(orgId: string, projectId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (memberId: string) => projectsApi.removeMember(orgId, projectId, memberId),
+    mutationFn: ({ memberId, reason }: { memberId: string; reason?: string }) =>
+      projectsApi.removeMember(orgId, projectId, memberId, reason),
     onSuccess: () => {
       queryClient.invalidateQueries({
         queryKey: ["organizations", orgId, "projects", projectId, "members"],

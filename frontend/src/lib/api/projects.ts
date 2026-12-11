@@ -28,8 +28,8 @@ export const projectsApi = {
     return apiClient.patch<Project>(`/v1/organizations/${orgId}/projects/${projectId}`, data);
   },
 
-  async delete(orgId: string, projectId: string): Promise<void> {
-    return apiClient.delete(`/v1/organizations/${orgId}/projects/${projectId}`);
+  async delete(orgId: string, projectId: string, reason?: string): Promise<void> {
+    return apiClient.delete(`/v1/organizations/${orgId}/projects/${projectId}`, { reason });
   },
 
   // Members
@@ -37,7 +37,11 @@ export const projectsApi = {
     return apiClient.get<PaginatedResponse<ProjectMember>>(`/v1/organizations/${orgId}/projects/${projectId}/members`);
   },
 
-  async addMember(orgId: string, projectId: string, data: { userId: string; role: string }): Promise<ProjectMember> {
+  async addMember(
+    orgId: string,
+    projectId: string,
+    data: { userId: string; role: string; reason?: string }
+  ): Promise<ProjectMember> {
     return apiClient.post<ProjectMember>(`/v1/organizations/${orgId}/projects/${projectId}/members`, data);
   },
 
@@ -45,15 +49,16 @@ export const projectsApi = {
     orgId: string,
     projectId: string,
     memberId: string,
-    role: string
+    role: string,
+    reason?: string
   ): Promise<ProjectMember> {
     return apiClient.patch<ProjectMember>(
       `/v1/organizations/${orgId}/projects/${projectId}/members/${memberId}`,
-      { role }
+      { role, reason }
     );
   },
 
-  async removeMember(orgId: string, projectId: string, memberId: string): Promise<void> {
-    return apiClient.delete(`/v1/organizations/${orgId}/projects/${projectId}/members/${memberId}`);
+  async removeMember(orgId: string, projectId: string, memberId: string, reason?: string): Promise<void> {
+    return apiClient.delete(`/v1/organizations/${orgId}/projects/${projectId}/members/${memberId}`, { reason });
   },
 };

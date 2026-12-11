@@ -53,12 +53,12 @@ func envOr(key, def string) string {
 // ---------------------------------------------------------------------------
 
 type result struct {
-	name     string
-	ok       bool
-	status   int
-	elapsed  time.Duration
-	detail   string
-	err      error
+	name    string
+	ok      bool
+	status  int
+	elapsed time.Duration
+	detail  string
+	err     error
 }
 
 var results []result
@@ -195,6 +195,20 @@ type podListResp struct {
 		ReadyContainers int    `json:"readyContainers"`
 		TotalContainers int    `json:"totalContainers"`
 	} `json:"items"`
+}
+
+type clusterSeriesPoint struct {
+	Timestamp string  `json:"timestamp"`
+	Value     float64 `json:"value"`
+}
+
+type clusterSeriesResp struct {
+	ClusterID string                          `json:"clusterId"`
+	Start     string                          `json:"start"`
+	End       string                          `json:"end"`
+	Step      string                          `json:"step"`
+	Series    map[string][]clusterSeriesPoint `json:"series"`
+	UpdatedAt string                          `json:"updatedAt"`
 }
 
 type projectResp struct {
@@ -390,6 +404,88 @@ func main() {
 			}
 			time.Sleep(5 * time.Second)
 		}
+	})
+
+	// --- 5b. cluster metrics series API -------------------------------------
+	//
+	// The Metrics tab's backend: verifies the series endpoint returns data for
+	// a representative set of non-GPU series, that bucket points are ordered
+	// and within the requested range, and that an unknown series name is
+	// rejected as a validation error rather than silently ignored.
+	step("cluster metrics series returns recent data points", func() (int, string, error) {
+		if orgID == "" || clusterID == "" {
+			return 0, "", fmt.Errorf("skipped: no org/cluster from previous step")
+		}
+		seriesNames := []string{
+			"cluster_nodes_ready",
+			"cluster_pods_running",
+			"cluster_cpu_used_cores",
+			"cluster_cpu_allocatable_cores",
+			"cluster_memory_used_bytes",
+			"cluster_memory_allocatable_bytes",
+			"cluster_volume_used_bytes",
+			"cluster_network_rx_bytes_per_sec",
+		}
+		path := "/v1/organizations/" + orgID + "/clusters/" + clusterID +
+			"/metrics/series?series=" + strings.Join(seriesNames, ",") + "&range=1h"
+		status, body, err := apiRequest("GET", path, nil)
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "cluster metrics series"); err != nil {
+			return status, "", err
+		}
+		var sr clusterSeriesResp
+		if err := json.Unmarshal(body, &sr); err != nil {
+			return status, "", fmt.Errorf("parse series response: %w", err)
+		}
+		start, serr := time.Parse(time.RFC3339, sr.Start)
+		end, eerr := time.Parse(time.RFC3339, sr.End)
+		if serr != nil || eerr != nil {
+			return status, "", fmt.Errorf("could not parse start/end window (%q, %q): %v / %v", sr.Start, sr.End, serr, eerr)
+		}
+		var withData, totalPoints int
+		for key, points := range sr.Series {
+			if len(points) == 0 {
+				continue
+			}
+			withData++
+			var prevTS time.Time
+			for i, p := range points {
+				ts, perr := time.Parse(time.RFC3339, p.Timestamp)
+				if perr != nil {
+					return status, "", fmt.Errorf("series %q point %d: bad timestamp %q: %w", key, i, p.Timestamp, perr)
+				}
+				if ts.Before(start) || ts.After(end) {
+					return status, "", fmt.Errorf("series %q point %d timestamp %s outside requested window [%s, %s]", key, i, ts, start, end)
+				}
+				if i > 0 && ts.Before(prevTS) {
+					return status, "", fmt.Errorf("series %q points are not in chronological order at index %d", key, i)
+				}
+				prevTS = ts
+				totalPoints++
+			}
+		}
+		if withData == 0 {
+			return status, "", fmt.Errorf("none of the %d requested series returned any data points -- is the agent running and collecting?", len(seriesNames))
+		}
+		return status, fmt.Sprintf("%d/%d series had data (%d total points), step=%s", withData, len(seriesNames), totalPoints, sr.Step), nil
+	})
+
+	// --- 5c. cluster metrics series rejects unknown series names ------------
+	step("cluster metrics series rejects an unknown series name", func() (int, string, error) {
+		if orgID == "" || clusterID == "" {
+			return 0, "", fmt.Errorf("skipped: no org/cluster from previous step")
+		}
+		path := "/v1/organizations/" + orgID + "/clusters/" + clusterID + "/metrics/series?series=not_a_real_series&range=1h"
+		status, body, err := apiRequest("GET", path, nil)
+		if err != nil {
+			return 0, "", err
+		}
+		if status < 400 || status >= 500 {
+			return status, "", fmt.Errorf("expected a 4xx validation error for an unknown series name, got status=%d body=%s", status, truncate(string(body), 200))
+		}
+		return status, fmt.Sprintf("correctly rejected with status=%d", status), nil
 	})
 
 	// --- 6. create a deployment from an image -------------------------------
@@ -828,6 +924,20 @@ func main() {
 		return status, "", fmt.Errorf("pods still present in %s 60s after delete:\n%s", namespace, out)
 	})
 
+	// --- 15..n. plain-member isolation --------------------------------------
+	//
+	// A second, disposable "plain member" account joins orgID as a developer
+	// (no admin/owner org role), creates and owns its own private project end
+	// to end (project -> application -> environment -> deployment -> running
+	// pod -> real logs), and is confirmed unable to see, edit, or delete the
+	// *primary* account's private project (projectID, created in step 6
+	// above). Every resource this block creates -- the deployment/pods/
+	// namespace, environment, application, project, and the second account's
+	// org membership -- is deleted at the end, including on failure, and the
+	// primary account's smoke project is also cleaned up here since nothing
+	// else in this run does so.
+	runPlainMemberIsolation(orgID, clusterID, projectID)
+
 	// --- summary ---------------------------------------------------------------
 	fmt.Println()
 	failCount := 0
@@ -881,6 +991,480 @@ func maxRevision(items []struct {
 		}
 	}
 	return max
+}
+
+// ---------------------------------------------------------------------------
+// Plain-member isolation (steps 15..n)
+// ---------------------------------------------------------------------------
+
+// signupResp is the subset of the auth service's signup/login response this
+// test needs: a usable access token and the new user's id.
+type signupResp struct {
+	AccessToken string `json:"accessToken"`
+	User        struct {
+		ID string `json:"id"`
+	} `json:"user"`
+}
+
+// inviteResp is the tenant service's invitation-creation response. Token is
+// only ever present on this create response (see tenant Invitation.Token).
+type inviteResp struct {
+	InvitationID string `json:"invitationId"`
+	Token        string `json:"token"`
+}
+
+// plainProjectResp is a wider projection of a project than projectResp,
+// enough to assert default visibility and ownership for a newly created
+// project.
+type plainProjectResp struct {
+	ID         string `json:"id"`
+	Slug       string `json:"slug"`
+	OwnerID    string `json:"ownerId"`
+	Visibility string `json:"visibility"`
+}
+
+// waitForRunningPod polls the cluster pods endpoint under the *currently set*
+// accessToken until a Running, fully-ready pod appears in namespace, or
+// 2 minutes elapse.
+func waitForRunningPod(orgID, clusterID, namespace string) (string, error) {
+	deadline := time.Now().Add(2 * time.Minute)
+	var lastPhase string
+	for time.Now().Before(deadline) {
+		status, body, err := apiRequest("GET", "/v1/organizations/"+orgID+"/clusters/"+clusterID+"/pods", nil)
+		if err == nil && status == 200 {
+			var lr podListResp
+			if json.Unmarshal(body, &lr) == nil {
+				for _, p := range lr.Items {
+					if p.Namespace == namespace && p.Phase == "Running" && p.ReadyContainers == p.TotalContainers {
+						return p.Name, nil
+					}
+					if p.Namespace == namespace {
+						lastPhase = p.Phase
+					}
+				}
+			}
+		}
+		time.Sleep(3 * time.Second)
+	}
+	return "", fmt.Errorf("no Running pod in namespace %s within 2 minutes (last observed phase=%q)", namespace, lastPhase)
+}
+
+// runPlainMemberIsolation drives the full "plain org member" story described
+// in the comment at its call site. primaryToken/primaryProjectID are the
+// access token and private project created earlier in main() by the primary
+// smoke account. It restores accessToken to primaryToken before returning.
+func runPlainMemberIsolation(orgID, clusterID, primaryProjectID string) {
+	primaryToken := accessToken
+	defer func() { accessToken = primaryToken }()
+
+	var (
+		secondToken, secondUserID, secondEmail, secondInviteToken string
+		secondProjectID, secondProjectSlug, secondNamespace       string
+		secondAppID, secondEnvID, secondDeploymentID              string
+		secondRunningPod                                          string
+	)
+	runSuffix := strconv.FormatInt(time.Now().UnixNano(), 36)
+	secondEmail = "smoke-plain-" + runSuffix + "@bdsplatform.local"
+
+	step("plain member: sign up a second, disposable smoke account", func() (int, string, error) {
+		status, body, err := apiRequest("POST", "/v1/auth/signup", map[string]string{
+			"email": secondEmail, "password": "SmokePlainMember123!", "name": "Smoke Plain Member",
+		})
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "signup"); err != nil {
+			return status, "", err
+		}
+		var sr signupResp
+		if err := json.Unmarshal(body, &sr); err != nil {
+			return status, "", fmt.Errorf("parse signup response: %w", err)
+		}
+		if sr.AccessToken == "" || sr.User.ID == "" {
+			return status, "", fmt.Errorf("signup response missing accessToken/user.id: %s", truncate(string(body), 300))
+		}
+		secondToken, secondUserID = sr.AccessToken, sr.User.ID
+		return status, fmt.Sprintf("userId=%s email=%s", secondUserID, secondEmail), nil
+	})
+
+	step("plain member: primary org owner invites the second account as developer", func() (int, string, error) {
+		if orgID == "" || secondUserID == "" {
+			return 0, "", fmt.Errorf("skipped: no org/second account from previous step")
+		}
+		accessToken = primaryToken
+		status, body, err := apiRequest("POST", "/v1/organizations/"+orgID+"/invitations", map[string]string{
+			"email": secondEmail, "role": "developer",
+		})
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "invite member"); err != nil {
+			return status, "", err
+		}
+		var inv inviteResp
+		if err := json.Unmarshal(body, &inv); err != nil {
+			return status, "", fmt.Errorf("parse invite response: %w", err)
+		}
+		if inv.Token == "" {
+			return status, "", fmt.Errorf("invite response had no token: %s", truncate(string(body), 300))
+		}
+		secondInviteToken = inv.Token
+		return status, fmt.Sprintf("invitationId=%s role=developer", inv.InvitationID), nil
+	})
+
+	step("plain member: second account accepts the invite and joins the org", func() (int, string, error) {
+		if secondToken == "" || secondInviteToken == "" {
+			return 0, "", fmt.Errorf("skipped: no invite/second account from previous step")
+		}
+		accessToken = secondToken
+		status, body, err := apiRequest("POST", "/v1/invitations/accept", map[string]string{"token": secondInviteToken})
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "accept invite"); err != nil {
+			return status, "", err
+		}
+		return status, "joined org as a plain (developer) member", nil
+	})
+
+	step("plain member: create a private project owned by the second account", func() (int, string, error) {
+		if orgID == "" || secondToken == "" {
+			return 0, "", fmt.Errorf("skipped: no org/second account from previous step")
+		}
+		accessToken = secondToken
+		secondProjectSlug = "smoke-plain-" + runSuffix
+		status, body, err := apiRequest("POST", "/v1/organizations/"+orgID+"/projects", map[string]string{
+			"name": "Smoke Plain " + runSuffix, "slug": secondProjectSlug,
+		})
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "create project"); err != nil {
+			return status, "", err
+		}
+		var proj plainProjectResp
+		if err := json.Unmarshal(body, &proj); err != nil {
+			return status, "", fmt.Errorf("parse project response: %w", err)
+		}
+		if proj.Visibility != "private" {
+			return status, "", fmt.Errorf("expected a new project to default to visibility=private, got %q", proj.Visibility)
+		}
+		if proj.OwnerID != secondUserID {
+			return status, "", fmt.Errorf("expected ownerId=%s, got %q", secondUserID, proj.OwnerID)
+		}
+		secondProjectID = proj.ID
+		return status, fmt.Sprintf("projectId=%s visibility=private ownerId=%s", secondProjectID, proj.OwnerID), nil
+	})
+
+	step("plain member: create an application in the second account's project", func() (int, string, error) {
+		if orgID == "" || secondProjectID == "" {
+			return 0, "", fmt.Errorf("skipped: no project from previous step")
+		}
+		accessToken = secondToken
+		status, body, err := apiRequest("POST", "/v1/organizations/"+orgID+"/projects/"+secondProjectID+"/applications", map[string]string{
+			"name": "plain-app", "slug": "plain-app-" + runSuffix, "runtimeType": "container",
+		})
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "create application"); err != nil {
+			return status, "", err
+		}
+		var app applicationResp
+		if err := json.Unmarshal(body, &app); err != nil {
+			return status, "", fmt.Errorf("parse application response: %w", err)
+		}
+		secondAppID = app.ID
+		return status, fmt.Sprintf("applicationId=%s", secondAppID), nil
+	})
+
+	step("plain member: create an environment on the connected cluster", func() (int, string, error) {
+		if orgID == "" || clusterID == "" || secondAppID == "" {
+			return 0, "", fmt.Errorf("skipped: no cluster/application from previous step")
+		}
+		accessToken = secondToken
+		// The agent's real reconciled namespace for a project is always
+		// "proj-<project-slug>" (see the primary account's flow above), not
+		// whatever string an environment's own namespace field is created
+		// with. Use that same convention here so the pod-wait/cleanup steps
+		// below look in the namespace pods actually land in.
+		secondNamespace = "proj-" + secondProjectSlug
+		status, body, err := apiRequest("POST", "/v1/organizations/"+orgID+"/applications/"+secondAppID+"/environments", map[string]any{
+			"name": "production", "namespace": secondNamespace, "clusterId": clusterID,
+		})
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "create environment"); err != nil {
+			return status, "", err
+		}
+		var env struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(body, &env); err != nil {
+			return status, "", fmt.Errorf("parse environment response: %w", err)
+		}
+		secondEnvID = env.ID
+		return status, fmt.Sprintf("environmentId=%s namespace=%s", secondEnvID, secondNamespace), nil
+	})
+
+	step("plain member: deploy a small image into that environment", func() (int, string, error) {
+		if orgID == "" || clusterID == "" || secondAppID == "" || secondEnvID == "" {
+			return 0, "", fmt.Errorf("skipped: no environment from previous step")
+		}
+		accessToken = secondToken
+		port := 80
+		status, body, err := apiRequest("POST", "/v1/organizations/"+orgID+"/deployments", map[string]any{
+			"applicationId": secondAppID,
+			"clusterId":     clusterID,
+			"environmentId": secondEnvID,
+			"image":         smokeImage,
+			"replicas":      1,
+			"memoryLimit":   "128Mi",
+			"cpuLimit":      "250m",
+			"port":          port,
+		})
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "create deployment"); err != nil {
+			return status, "", err
+		}
+		var depResp createDeploymentResp
+		if err := json.Unmarshal(body, &depResp); err != nil {
+			return status, "", fmt.Errorf("parse deployment response: %w", err)
+		}
+		secondDeploymentID = depResp.Deployment.ID
+		if secondDeploymentID == "" {
+			return status, "", fmt.Errorf("deployment response had no deployment.id: %s", truncate(string(body), 300))
+		}
+		return status, fmt.Sprintf("deploymentId=%s namespace=%s", secondDeploymentID, secondNamespace), nil
+	})
+
+	step("plain member: wait up to 2 minutes for a Running pod", func() (int, string, error) {
+		if orgID == "" || clusterID == "" || secondDeploymentID == "" {
+			return 0, "", fmt.Errorf("skipped: no deployment from previous step")
+		}
+		accessToken = secondToken
+		pod, err := waitForRunningPod(orgID, clusterID, secondNamespace)
+		if err != nil {
+			return 0, "", err
+		}
+		secondRunningPod = pod
+		return 200, fmt.Sprintf("pod %s Running in %s", pod, secondNamespace), nil
+	})
+
+	step("plain member: can see its own pods and real pod logs", func() (int, string, error) {
+		if secondRunningPod == "" {
+			return 0, "", fmt.Errorf("skipped: no Running pod from previous step")
+		}
+		accessToken = secondToken
+		status, body, err := apiRequest("GET", "/v1/organizations/"+orgID+"/clusters/"+clusterID+"/pods", nil)
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "pod status"); err != nil {
+			return status, "", err
+		}
+		var lr podListResp
+		if err := json.Unmarshal(body, &lr); err != nil {
+			return status, "", err
+		}
+		found := false
+		for _, p := range lr.Items {
+			if p.Name == secondRunningPod && p.Namespace == secondNamespace {
+				found = true
+			}
+		}
+		if !found {
+			return status, "", fmt.Errorf("pod %s no longer present in namespace %s", secondRunningPod, secondNamespace)
+		}
+		out, err := kubectl("logs", "-n", secondNamespace, secondRunningPod)
+		if err != nil {
+			return status, "", err
+		}
+		trimmed := strings.TrimSpace(out)
+		if trimmed == "" {
+			return status, "", fmt.Errorf("pod logs were empty")
+		}
+		return status, fmt.Sprintf("%d bytes of real log output, e.g. %q", len(trimmed), truncate(firstLine(trimmed), 80)), nil
+	})
+
+	step("plain member: cannot see the primary account's private project", func() (int, string, error) {
+		if orgID == "" || primaryProjectID == "" {
+			return 0, "", fmt.Errorf("skipped: no primary project to check against")
+		}
+		accessToken = secondToken
+		status, body, err := apiRequest("GET", "/v1/organizations/"+orgID+"/projects/"+primaryProjectID, nil)
+		if err != nil {
+			return 0, "", err
+		}
+		if status != 404 && status != 403 {
+			return status, "", fmt.Errorf("expected 404/403 reading another member's private project, got %d: %s", status, truncate(string(body), 300))
+		}
+		return status, fmt.Sprintf("GET private project correctly returned %d", status), nil
+	})
+
+	step("plain member: primary account's private project is absent from its project list", func() (int, string, error) {
+		if orgID == "" || primaryProjectID == "" {
+			return 0, "", fmt.Errorf("skipped: no primary project to check against")
+		}
+		accessToken = secondToken
+		status, body, err := apiRequest("GET", "/v1/organizations/"+orgID+"/projects", nil)
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "list projects"); err != nil {
+			return status, "", err
+		}
+		var lr struct {
+			Items []plainProjectResp `json:"items"`
+		}
+		if err := json.Unmarshal(body, &lr); err != nil {
+			return status, "", fmt.Errorf("parse projects list: %w", err)
+		}
+		for _, p := range lr.Items {
+			if p.ID == primaryProjectID {
+				return status, "", fmt.Errorf("primary account's private project %s unexpectedly visible in second account's project list (%d items)", primaryProjectID, len(lr.Items))
+			}
+		}
+		return status, fmt.Sprintf("%d projects visible, primary's private project correctly absent", len(lr.Items)), nil
+	})
+
+	step("plain member: cannot edit the primary account's private project", func() (int, string, error) {
+		if orgID == "" || primaryProjectID == "" {
+			return 0, "", fmt.Errorf("skipped: no primary project to check against")
+		}
+		accessToken = secondToken
+		status, body, err := apiRequest("PATCH", "/v1/organizations/"+orgID+"/projects/"+primaryProjectID, map[string]string{
+			"name": "hijacked-by-second-account",
+		})
+		if err != nil {
+			return 0, "", err
+		}
+		if status != 404 && status != 403 {
+			return status, "", fmt.Errorf("expected 404/403 editing another member's private project, got %d: %s", status, truncate(string(body), 300))
+		}
+		return status, fmt.Sprintf("PATCH private project correctly returned %d", status), nil
+	})
+
+	step("plain member: cannot delete the primary account's private project", func() (int, string, error) {
+		if orgID == "" || primaryProjectID == "" {
+			return 0, "", fmt.Errorf("skipped: no primary project to check against")
+		}
+		accessToken = secondToken
+		status, body, err := apiRequest("DELETE", "/v1/organizations/"+orgID+"/projects/"+primaryProjectID, nil)
+		if err != nil {
+			return 0, "", err
+		}
+		if status != 404 && status != 403 {
+			return status, "", fmt.Errorf("expected 404/403 deleting another member's private project, got %d: %s", status, truncate(string(body), 300))
+		}
+		return status, fmt.Sprintf("DELETE private project correctly returned %d, project still exists", status), nil
+	})
+
+	// --- cleanup: everything this block created, in dependency order, best
+	// effort regardless of which steps above passed or failed.
+
+	step("plain member cleanup: delete the deployment and confirm pods removed", func() (int, string, error) {
+		if secondDeploymentID == "" {
+			return 0, "", fmt.Errorf("skipped: no deployment was created")
+		}
+		accessToken = secondToken
+		status, body, err := apiRequest("DELETE", "/v1/organizations/"+orgID+"/deployments/"+secondDeploymentID, nil)
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "delete deployment"); err != nil {
+			return status, "", err
+		}
+		deadline := time.Now().Add(60 * time.Second)
+		for time.Now().Before(deadline) {
+			out, kerr := kubectl("get", "pods", "-n", secondNamespace, "--no-headers", "--ignore-not-found")
+			if kerr == nil && countNonEmptyLines(out) == 0 {
+				_, _ = kubectl("delete", "namespace", secondNamespace, "--ignore-not-found", "--wait=false")
+				return status, "pods and namespace " + secondNamespace + " removed", nil
+			}
+			time.Sleep(3 * time.Second)
+		}
+		out, _ := kubectl("get", "pods", "-n", secondNamespace, "--no-headers", "--ignore-not-found")
+		return status, "", fmt.Errorf("pods still present in %s 60s after delete:\n%s", secondNamespace, out)
+	})
+
+	step("plain member cleanup: delete the environment", func() (int, string, error) {
+		if secondEnvID == "" {
+			return 0, "", fmt.Errorf("skipped: no environment was created")
+		}
+		accessToken = secondToken
+		status, body, err := apiRequest("DELETE", "/v1/organizations/"+orgID+"/environments/"+secondEnvID, nil)
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "delete environment"); err != nil {
+			return status, "", err
+		}
+		return status, "environment deleted", nil
+	})
+
+	step("plain member cleanup: delete the application", func() (int, string, error) {
+		if secondAppID == "" {
+			return 0, "", fmt.Errorf("skipped: no application was created")
+		}
+		accessToken = secondToken
+		status, body, err := apiRequest("DELETE", "/v1/organizations/"+orgID+"/applications/"+secondAppID, nil)
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "delete application"); err != nil {
+			return status, "", err
+		}
+		return status, "application deleted", nil
+	})
+
+	step("plain member cleanup: delete the second account's private project", func() (int, string, error) {
+		if secondProjectID == "" {
+			return 0, "", fmt.Errorf("skipped: no project was created")
+		}
+		accessToken = secondToken
+		status, body, err := apiRequest("DELETE", "/v1/organizations/"+orgID+"/projects/"+secondProjectID, nil)
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "delete project"); err != nil {
+			return status, "", err
+		}
+		return status, "project deleted", nil
+	})
+
+	step("plain member cleanup: primary removes the second account from the org", func() (int, string, error) {
+		if secondUserID == "" {
+			return 0, "", fmt.Errorf("skipped: no second account was created")
+		}
+		accessToken = primaryToken
+		status, body, err := apiRequest("DELETE", "/v1/organizations/"+orgID+"/members/"+secondUserID, nil)
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "remove member"); err != nil {
+			return status, "", err
+		}
+		return status, "second account removed from org " + orgID, nil
+	})
+
+	step("plain member cleanup: primary account's smoke project is deleted", func() (int, string, error) {
+		if primaryProjectID == "" {
+			return 0, "", fmt.Errorf("skipped: no primary project to clean up")
+		}
+		accessToken = primaryToken
+		status, body, err := apiRequest("DELETE", "/v1/organizations/"+orgID+"/projects/"+primaryProjectID, nil)
+		if err != nil {
+			return 0, "", err
+		}
+		if err := expect2xx(status, body, "delete primary project"); err != nil {
+			return status, "", err
+		}
+		return status, "primary project " + primaryProjectID + " deleted", nil
+	})
 }
 
 // findDuplicateSeries scans Prometheus text-format /metrics output and

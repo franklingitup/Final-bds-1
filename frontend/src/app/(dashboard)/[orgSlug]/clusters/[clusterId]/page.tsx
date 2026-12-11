@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useParams } from "next/navigation";
-import { Copy, RefreshCw, Terminal, Server, Activity, AlertTriangle, Boxes } from "lucide-react";
+import { Copy, RefreshCw, Terminal, Server, Activity, AlertTriangle, Boxes, LineChart } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -14,6 +14,7 @@ import { CodeBlock } from "@/components/shared/code-block";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { useCluster, useGenerateRegistrationToken, useClusterHeartbeats, useClusterPods } from "@/hooks/use-clusters";
 import { PodInventoryTable } from "@/components/clusters/pod-inventory-table";
+import { ClusterMetricsTab } from "@/components/clusters/cluster-metrics-tab";
 import { useOrganization } from "@/providers/organization-provider";
 import { getInstallCommand } from "@/lib/api";
 import { formatDate, formatRelativeTime, copyToClipboard } from "@/lib/utils";
@@ -144,6 +145,10 @@ export default function ClusterDetailPage() {
           <TabsTrigger value="pods" className="gap-2">
             <Boxes className="h-4 w-4" />
             Pods
+          </TabsTrigger>
+          <TabsTrigger value="metrics" className="gap-2">
+            <LineChart className="h-4 w-4" />
+            Metrics
           </TabsTrigger>
         </TabsList>
 
@@ -361,6 +366,10 @@ export default function ClusterDetailPage() {
               />
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="metrics">
+          <ClusterMetricsTab orgId={orgId} clusterId={clusterId} />
         </TabsContent>
       </Tabs>
     </div>

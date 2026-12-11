@@ -16,6 +16,15 @@ export class ApiClientError extends Error {
   static isApiError(error: unknown): error is ApiClientError {
     return error instanceof ApiClientError;
   }
+
+  /** Reports whether this represents a missing audited-override reason (422). */
+  static isReasonRequiredError(error: unknown): boolean {
+    return (
+      ApiClientError.isApiError(error) &&
+      error.status === 422 &&
+      /reason.*is required/i.test(error.message)
+    );
+  }
 }
 
 interface RequestOptions extends RequestInit {
@@ -176,7 +185,8 @@ class ApiClient {
     });
 
     if (!response.ok) {
-      if (response.status === 401) {
+      const isPreLoginRequest = /\/v1\/auth\/(login|signup|refresh|forgot-password|reset-password|verify-email)/.test(String(url));
+    if (response.status === 401 && !isPreLoginRequest) {
         // Try to refresh once
         try {
           await this.refreshAccessToken();
@@ -262,8 +272,8 @@ class ApiClient {
     });
   }
 
-  async delete<T>(path: string): Promise<T> {
-    return this.request<T>(path, { method: "DELETE" });
+  async delete<T>(path: string, params?: Record<string, string | number | boolean | undefined>): Promise<T> {
+    return this.request<T>(path, { method: "DELETE", params });
   }
 }
 

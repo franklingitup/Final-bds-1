@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useParams } from "next/navigation";
-import { Plus, Box, Key, Rocket, GitBranch, Loader2, Trash2, Play, XCircle, RotateCcw, FileText, ChevronDown, ChevronRight, Github, RefreshCw, Link2, Webhook, ExternalLink } from "lucide-react";
+import { Plus, Box, Key, Rocket, GitBranch, Loader2, Trash2, Play, XCircle, RotateCcw, FileText, ChevronDown, ChevronRight, Github, RefreshCw, Link2, Webhook, ExternalLink, Users } from "lucide-react";
 import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -36,8 +36,11 @@ import { useApplications } from "@/hooks/use-applications";
 import { useSecrets } from "@/hooks/use-secrets";
 import { useDeployments } from "@/hooks/use-deployments";
 import { useOrganization } from "@/providers/organization-provider";
+import { useAuth } from "@/providers/auth-provider";
 import { formatRelativeTime } from "@/lib/utils";
 import { CreateApplicationDialog } from "@/components/applications/create-application-dialog";
+import { ProjectMembersPanel } from "@/components/projects/project-members-panel";
+import { OrgAdminOverrideBanner } from "@/components/shared/override-reason-dialog";
 import { CreateSecretDialog } from "@/components/secrets/create-secret-dialog";
 import { ApplicationCard } from "@/components/applications/application-card";
 import { SecretsList } from "@/components/secrets/secrets-list";
@@ -71,6 +74,7 @@ export default function ProjectDetailPage() {
   const projectSlug = params.projectSlug as string;
   const orgSlug = params.orgSlug as string;
   const { organization } = useOrganization();
+  const { user } = useAuth();
   const orgId = organization?.id || "";
   const queryClient = useQueryClient();
 
@@ -276,12 +280,17 @@ export default function ProjectDetailPage() {
     return <ErrorState title="Project not found" message="The project you're looking for doesn't exist." />;
   }
 
+  const isOwner = project.ownerId === user?.id;
+  const actingAsOverride = project.visibility === "private" && !isOwner;
+
   return (
     <div className="space-y-6">
       <PageHeader
         title={project.name}
         description={project.description || "No description"}
       />
+
+      {actingAsOverride && <OrgAdminOverrideBanner />}
 
       <Tabs defaultValue="applications" value={activeTab} onValueChange={setActiveTab} className="space-y-6">
         <TabsList>
@@ -300,6 +309,10 @@ export default function ProjectDetailPage() {
           <TabsTrigger value="deployments" className="gap-2">
             <Rocket className="h-4 w-4" />
             Deployments
+          </TabsTrigger>
+          <TabsTrigger value="members" className="gap-2">
+            <Users className="h-4 w-4" />
+            Members
           </TabsTrigger>
         </TabsList>
 
@@ -870,6 +883,10 @@ export default function ProjectDetailPage() {
               orgSlug={orgSlug}
             />
           )}
+        </TabsContent>
+
+        <TabsContent value="members" className="space-y-4">
+          <ProjectMembersPanel orgId={orgId} project={project} currentUserId={user?.id} />
         </TabsContent>
       </Tabs>
 
